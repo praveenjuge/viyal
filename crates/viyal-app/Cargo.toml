@@ -18,3 +18,12 @@ viyal-svg = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[package.metadata.rune.bundle]
+name = "Viyal"
+id = "com.praveenjuge.viyal"
+icon = "../../assets/AppIcon.icns"
+category = "public.app-category.graphics-design"
+copyright = "© 2026 Praveen Juge"
+min_macos = "15.0"
+formats = ["dmg", "app-zip"]
