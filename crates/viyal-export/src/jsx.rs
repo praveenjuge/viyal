@@ -25,26 +25,10 @@ pub fn component_name(name: &str) -> String {
 
 /// A React component that renders `svg`, spreading its props onto the root `<svg>`.
 pub fn to_jsx(svg: &str, name: &str) -> String {
-    render(svg, name, false)
-}
-
-/// Like [`to_jsx`], with paints set to `currentColor` and `className="size-6"`, so colour and
-/// size come from Tailwind classes.
-pub fn to_tailwind_jsx(svg: &str, name: &str) -> String {
-    render(&viyal_svg::recolor(svg, "currentColor"), name, true)
-}
-
-fn render(svg: &str, name: &str, tailwind: bool) -> String {
     let comp = component_name(name);
-    let Ok(mut root) = tree::parse(svg) else {
+    let Ok(root) = tree::parse(svg) else {
         return format!("// Could not read this SVG\nexport function {comp}() {{\n  return null;\n}}\n");
     };
-    if tailwind {
-        root.remove_attr("width");
-        root.remove_attr("height");
-        root.remove_attr("class");
-        root.set_attr("class", "size-6");
-    }
     let mut body = String::new();
     write_el(&root, 2, true, &mut body);
     format!("export function {comp}(props) {{\n  return (\n{body}  );\n}}\n")

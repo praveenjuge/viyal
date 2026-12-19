@@ -1,4 +1,4 @@
-//! Getting icons out of Viyal: SVG text, React JSX, Tailwind-ready JSX, and files on disk with
+//! Getting icons out of Viyal: SVG text, React JSX, and files on disk with
 //! size, colour and PNG scales.
 
 #![forbid(unsafe_code)]
@@ -7,7 +7,7 @@ mod jsx;
 
 use std::path::{Path, PathBuf};
 
-pub use jsx::{component_name, to_jsx, to_tailwind_jsx};
+pub use jsx::{component_name, to_jsx};
 
 /// What the export dialog writes.
 #[derive(Clone, Debug, PartialEq)]

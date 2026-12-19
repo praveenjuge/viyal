@@ -6,6 +6,8 @@ use crate::actions::{self, CopyAs};
 use crate::state::{Modal, State, ZOOM_MAX, ZOOM_MIN};
 
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Nothing in Viyal animates.
+    tx.instant();
     // Text fields keep their own keys.
     if tx.text_focused() {
         return false;
@@ -43,9 +45,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// ⌘ shortcuts, shared with the menu bar.
 pub fn command(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
-    if ev.is_command('c') && m.shift && m.alt {
-        actions::copy(s, CopyAs::Tailwind, tx);
-    } else if ev.is_command('c') && m.shift {
+    if ev.is_command('c') && m.shift {
         actions::copy(s, CopyAs::Jsx, tx);
     } else if ev.is_command('c') {
         actions::copy(s, CopyAs::Svg, tx);

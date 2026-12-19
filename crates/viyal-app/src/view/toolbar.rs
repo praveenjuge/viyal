@@ -16,7 +16,10 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .leading_icon(&glyphs::SEARCH)
         .width(Some(260.0))
         .on_edit(|s: &mut State| &mut s.search)
-        .on_change(|s: &mut State, _| actions::search_changed(s))
+        .on_change(|s: &mut State, tx| {
+            tx.instant();
+            actions::search_changed(s)
+        })
         .on_key(|s: &mut State, ev, tx| match ev.key {
             rune::Key::Escape => {
                 actions::clear_search(s);
@@ -39,7 +42,7 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     let filter_button = Button::new(if active > 0 { format!("Filters {active}") } else { "Filters".into() })
         .icon(&icons::FILTER)
         .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.filter_open = !s.filter_open)
+        .on_press(super::snap(|s: &mut State| s.filter_open = !s.filter_open))
         .build(k)
         .key("filter-button");
     let filters = Popover::new("filter-popover")
@@ -64,20 +67,20 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     let iconify = IconButton::new(&icons::GLOBE)
         .label("Browse Iconify")
         .variant(IconButtonVariant::GhostMuted)
-        .on_press(|s: &mut State| actions::open_iconify(s))
+        .on_press(super::snap(actions::open_iconify))
         .build(k)
         .key("iconify-button");
     let inspector = IconButton::new(&shell::INSPECTOR)
         .variant(IconButtonVariant::GhostMuted)
         .expanded(s.inspector_pane.is_open())
         .label(if s.inspector_pane.is_open() { "Hide Inspector" } else { "Show Inspector" })
-        .on_press(|s: &mut State| s.inspector_pane.toggle())
+        .on_press(super::snap(|s: &mut State| s.inspector_pane.toggle()))
         .build(k)
         .key("inspector-toggle");
 
     Toolbar::new()
-        .title(s.scope_title())
-        .center(row().gap(8.0).center_y().child(search).child(filters))
+        .label(s.scope_title())
+        .leading(row().gap(8.0).center_y().child(search).child(filters))
         .trailing(row().gap(4.0).center_y().child(zoom).child(import).child(iconify).child(inspector))
 }
 

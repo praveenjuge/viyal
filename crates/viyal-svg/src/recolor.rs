@@ -1,4 +1,4 @@
-//! Recolouring for export and Tailwind copy.
+//! Recolouring for export.
 
 use crate::tree::{self, Element, Node};
 

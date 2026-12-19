@@ -14,7 +14,10 @@ fn count(n: u32) -> String {
 }
 
 fn scope_row(s: &State, label: &str, icon: &'static rune::Icon, n: u32, scope: Scope) -> SidebarRow {
-    SidebarRow::new(label).icon(icon).detail(count(n)).selected(s.scope == scope).on_select(move |s: &mut State, _| actions::set_scope(s, scope))
+    SidebarRow::new(label).icon(icon).detail(count(n)).selected(s.scope == scope).on_select(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::set_scope(s, scope)
+            })
 }
 
 /// Lets a row take icons dropped on it: icons dragged from the grid are filed there, files from
@@ -98,7 +101,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             .icon(&icons::SET)
             .detail(count(set.count))
             .selected(s.scope == Scope::Set(id))
-            .on_select(move |s: &mut State, _| actions::set_scope(s, Scope::Set(id)))
+            .on_select(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::set_scope(s, Scope::Set(id))
+            })
             .on_double_click(move |s: &mut State, _| actions::start_rename(s, Renaming::Set(id), &name));
         let name = set.name.clone();
         let el = renaming(row, s, Renaming::Set(id)).build(k).key(key.as_str()).on_secondary_press(move |_: &mut State, press, tx| {
@@ -122,7 +128,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
     let sets = SidebarSection::new("Sets")
         .count(s.sets.len())
         .collapsed(s.collapsed.contains("sets"))
-        .on_toggle(|s: &mut State, _| toggle(s, "sets"))
+        .on_toggle(|s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            toggle(s, "sets")
+        })
         .action(add_button(k, "New Set", "side-new-set", |s, _| actions::new_set(s)))
         .rows(set_rows);
 
@@ -141,7 +150,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             .depth(r.depth)
             .detail(count(g.map_or(0, |g| g.count)))
             .selected(s.scope == Scope::Group(id))
-            .on_select(move |s: &mut State, _| actions::set_scope(s, Scope::Group(id)))
+            .on_select(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::set_scope(s, Scope::Group(id))
+            })
             .on_double_click(move |s: &mut State, _| actions::start_rename(s, Renaming::Group(id), &rename_name))
             .reorder(&s.group_reorder, i, total, |s: &mut State| &mut s.group_reorder, move |s: &mut State, from, to| move_group(s, &order, from, to));
         let _ = r.parent;
@@ -168,7 +180,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
     let groups = SidebarSection::new("Groups")
         .count(s.groups.len())
         .collapsed(s.collapsed.contains("groups"))
-        .on_toggle(|s: &mut State, _| toggle(s, "groups"))
+        .on_toggle(|s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            toggle(s, "groups")
+        })
         .action(add_button(k, "New Group", "side-new-group", |s, _| actions::new_group(s, None)))
         .rows(group_els);
 
@@ -181,7 +196,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             .icon(&icons::TAG)
             .detail(count(t.count))
             .selected(s.scope == Scope::Tag(id))
-            .on_select(move |s: &mut State, _| actions::set_scope(s, Scope::Tag(id)))
+            .on_select(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::set_scope(s, Scope::Tag(id))
+            })
             .on_double_click(move |s: &mut State, _| actions::start_rename(s, Renaming::Tag(id), &name));
         let name = t.name.clone();
         let el = renaming(row, s, Renaming::Tag(id)).build(k).key(key.as_str()).on_secondary_press(move |_: &mut State, press, tx| {
@@ -197,7 +215,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
     let tags = SidebarSection::new("Tags")
         .count(s.tags.len())
         .collapsed(s.collapsed.contains("tags"))
-        .on_toggle(|s: &mut State, _| toggle(s, "tags"))
+        .on_toggle(|s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            toggle(s, "tags")
+        })
         .rows(tag_els);
 
     let smart_els = s.smart.iter().map(|c| {
@@ -206,7 +227,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
         let row = SidebarRow::new(&c.name)
             .icon(&icons::SMART)
             .selected(s.scope == Scope::Smart(id))
-            .on_select(move |s: &mut State, _| actions::set_scope(s, Scope::Smart(id)))
+            .on_select(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::set_scope(s, Scope::Smart(id))
+            })
             .on_double_click(move |s: &mut State, _| actions::start_rename(s, Renaming::Smart(id), &name));
         let name = c.name.clone();
         renaming(row, s, Renaming::Smart(id)).build(k).key(format!("side-smart-{id}")).on_secondary_press(move |_: &mut State, press, tx| {
@@ -221,7 +245,10 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
     let smart = SidebarSection::new("Smart Collections")
         .count(s.smart.len())
         .collapsed(s.collapsed.contains("smart"))
-        .on_toggle(|s: &mut State, _| toggle(s, "smart"))
+        .on_toggle(|s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            toggle(s, "smart")
+        })
         .rows(smart_els);
 
     let trash_row = scope_row(s, "Trash", &icons::TRASH, s.totals.trash, Scope::Trash).build(k).key("side-trash");

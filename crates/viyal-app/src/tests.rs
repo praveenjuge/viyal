@@ -321,3 +321,44 @@ fn search_is_fast_on_50k_icons() {
     let all = lib.query_tiles(Scope::All, &viyal_core::Filter::default()).expect("all").len();
     println!("       all: {all:>6} tiles in {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
 }
+
+/// Frames until nothing moves: a press highlight fades in a few, a slide or spring takes many more.
+fn frames_to_rest(rt: &mut Runtime<State>) -> usize {
+    let mut n = 0;
+    while rt.animating() && n < 240 {
+        rt.frame(1.0 / 60.0);
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn nothing_animates() {
+    let (_dir, mut rt) = app_with(30);
+    let mut steps = Vec::new();
+    click(&mut rt, "inspector-toggle");
+    steps.push(("hide inspector", frames_to_rest(&mut rt)));
+    click(&mut rt, "inspector-toggle");
+    steps.push(("show inspector", frames_to_rest(&mut rt)));
+    let k0 = rt.state.tile_keys[0].clone();
+    click(&mut rt, &k0);
+    steps.push(("select tile", frames_to_rest(&mut rt)));
+    let (k, m) = cmd('e');
+    key(&mut rt, k, m);
+    steps.push(("open export", frames_to_rest(&mut rt)));
+    key(&mut rt, Key::Escape, Mods::default());
+    steps.push(("close export", frames_to_rest(&mut rt)));
+    click(&mut rt, "filter-button");
+    steps.push(("open filters", frames_to_rest(&mut rt)));
+    act(&mut rt, |s| s.filter_open = false);
+    steps.push(("close filters", frames_to_rest(&mut rt)));
+    let set = rt.state.sets[0].id;
+    click(&mut rt, &format!("side-set-{set}"));
+    steps.push(("switch set", frames_to_rest(&mut rt)));
+    key(&mut rt, Key::Backspace, Mods { cmd: true, ..Mods::default() });
+    steps.push(("trash with toast", frames_to_rest(&mut rt)));
+    println!("{steps:?}");
+    for (what, n) in steps {
+        assert!(n <= 8, "{what} kept moving for {n} frames");
+    }
+}

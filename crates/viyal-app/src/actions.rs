@@ -523,7 +523,6 @@ pub fn touch(s: &mut State, ids: Vec<IconId>) {
 pub enum CopyAs {
     Svg,
     Jsx,
-    Tailwind,
 }
 
 /// Copies the selected icons' SVG (or JSX). PNG icons are skipped.
@@ -539,7 +538,6 @@ pub fn copy(s: &mut State, how: CopyAs, tx: &mut Tx) {
         parts.push(match how {
             CopyAs::Svg => svg,
             CopyAs::Jsx => viyal_export::to_jsx(&svg, &t.name),
-            CopyAs::Tailwind => viyal_export::to_tailwind_jsx(&svg, &t.name),
         });
     }
     if parts.is_empty() {
@@ -552,7 +550,6 @@ pub fn copy(s: &mut State, how: CopyAs, tx: &mut Tx) {
     let what = match how {
         CopyAs::Svg => "SVG",
         CopyAs::Jsx => "JSX",
-        CopyAs::Tailwind => "Tailwind JSX",
     };
     let title = if parts.len() == 1 { format!("Copied {what}") } else { format!("Copied {} icons as {what}", parts.len()) };
     tx.announce(title.clone(), rune::LiveRegion::Polite);

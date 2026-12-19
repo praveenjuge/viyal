@@ -9,9 +9,17 @@ pub mod toolbar;
 
 use rune::{Cx, El};
 use rune_kit::Kit;
-use rune_kit::shell::SplitView;
+use rune_kit::shell::{PaneMotion, SplitView};
 
 use crate::state::State;
+
+/// Wraps a handler so its change lands at once: nothing in Viyal animates.
+pub fn snap(f: impl Fn(&mut State) + 'static) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
+    move |s, tx| {
+        tx.instant();
+        f(s)
+    }
+}
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
@@ -24,8 +32,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .inspector(&s.inspector_pane, |s: &mut State| &mut s.inspector_pane, inspector::inspector(s, &k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
+        .pane_motion(PaneMotion::new().spring(rune::Spring::NONE))
         .build(&k)
         .key("shell");
     dialogs::dialogs(s, &k, &mut layer);
+    let layer: Vec<El> = layer.into_iter().map(|el| el.transition(rune::Transition::none())).collect();
     rune_kit::root(shell, layer).on_paste(|s: &mut State, text, _| crate::actions::paste(s, text))
 }

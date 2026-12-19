@@ -232,7 +232,7 @@ fn notes(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let mut region = ToastRegion::new();
     if let Some(p) = s.importing {
         let frac = if p.total == 0 { 0.0 } else { p.done as f32 / p.total as f32 };
-        region = region.toast(Toast::new("importing", format!("Importing {} of {}", p.done.min(p.total), p.total)).progress(frac).build(k).key("importing"));
+        region = region.toast(still(Toast::new("importing", format!("Importing {} of {}", p.done.min(p.total), p.total)).progress(frac).build(k).key("importing")));
     }
     for n in &s.notes {
         let id = n.id;
@@ -246,7 +246,12 @@ fn notes(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 actions::undo(s);
             });
         }
-        region = region.toast(t.build(k).key(format!("note-{id}")));
+        region = region.toast(still(t.build(k).key(format!("note-{id}"))));
     }
     layer.push(region.build(k));
+}
+
+/// Takes the kit's slide-in off a toast: it appears and goes at once.
+fn still(toast: El) -> El {
+    toast.transition(rune::Transition::none()).motion(rune::Spring::NONE)
 }

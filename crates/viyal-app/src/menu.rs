@@ -28,7 +28,6 @@ pub fn items() -> Vec<MenuItem<State>> {
         MenuItem::separator().menu("Edit"),
         item("Copy SVG", "copy-svg", "Edit", Some("cmd+c"), |s, tx| actions::copy(s, CopyAs::Svg, tx)),
         item("Copy JSX", "copy-jsx", "Edit", Some("cmd+shift+c"), |s, tx| actions::copy(s, CopyAs::Jsx, tx)),
-        item("Copy Tailwind JSX", "copy-tailwind", "Edit", Some("cmd+alt+shift+c"), |s, tx| actions::copy(s, CopyAs::Tailwind, tx)),
         item("Select All", "select-all", "Edit", Some("cmd+a"), |s, _| actions::select_all(s)),
         item("Move to Trash", "trash", "Edit", Some("cmd+backspace"), |s, _| actions::trash_selected(s)),
         MenuItem::separator().menu("Edit"),

@@ -59,10 +59,12 @@ fn tile(s: &State, k: &Kit, i: usize) -> El {
         .child(col().w_full().grow(1.0).center().child(thumb))
         .child(text(t.name.as_str()).font(k.ty.small).color(if selected { k.c.text_base } else { k.c.text_muted }).truncate().align(rune::Align::Center).w_full())
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
             let mods = tx.mods();
             actions::press_tile(s, i, mods);
         })
         .on_double_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
             if s.selected.len() <= 1 {
                 s.modal = Some(Modal::QuickLook);
             } else {
@@ -77,7 +79,6 @@ fn tile(s: &State, k: &Kit, i: usize) -> El {
             let mut menu = PopupMenu::new()
                 .item(PopupItem::new("copy", "Copy SVG"))
                 .item(PopupItem::new("jsx", "Copy JSX"))
-                .item(PopupItem::new("tailwind", "Copy Tailwind JSX"))
                 .separator()
                 .item(PopupItem::new("export", "Export…"));
             if let Scope::Group(_) = s.scope {
@@ -87,7 +88,6 @@ fn tile(s: &State, k: &Kit, i: usize) -> El {
             tx.popup_menu(menu, press, move |s: &mut State, picked, tx| match picked {
                 Some("copy") => actions::copy(s, CopyAs::Svg, tx),
                 Some("jsx") => actions::copy(s, CopyAs::Jsx, tx),
-                Some("tailwind") => actions::copy(s, CopyAs::Tailwind, tx),
                 Some("export") => actions::open_export(s),
                 Some("ungroup") => {
                     if let Scope::Group(g) = s.scope {
@@ -155,7 +155,7 @@ fn empty(s: &State, k: &Kit) -> El {
                 Button::new("Import Icons").on_press(actions::choose_files).build(k).key("empty-import"),
                 Button::new("Browse Iconify")
                     .variant(rune_kit::ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| actions::open_iconify(s))
+                    .on_press(super::snap(actions::open_iconify))
                     .build(k)
                     .key("empty-iconify"),
             ),
@@ -195,7 +195,7 @@ pub fn grid(s: &State, k: &Kit) -> El {
         .scroll(rune::ScrollSpec::default())
         .border(if over { 2.0 } else { 0.0 }, k.c.bg_accent)
         .on_layout(|s: &mut State, r| s.grid_width = r[2] - 2.0)
-        .on_press(|s: &mut State| actions::select_none(s))
+        .on_press(super::snap(actions::select_none))
         .on_drop_files(|s: &mut State, paths, _| {
             s.drop_target = None;
             // A drop of the grid's own drag back onto it is a no-op.

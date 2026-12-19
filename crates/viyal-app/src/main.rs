@@ -42,6 +42,8 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     let mut changed = db::drain(s);
+    // Results arriving from the library thread land at once.
+    tx.instant();
     let before = s.notes.len();
     s.notes.retain(|n| n.until > now);
     changed |= s.notes.len() != before;
@@ -69,6 +71,11 @@ const SCENES: &[Scene] = &[
     ("selected", |s| {
         *s = inline_state(fixtures::library(500));
         actions::press_tile(s, 3, rune::Mods::default());
+    }),
+    ("checker", |s| {
+        *s = inline_state(fixtures::library(500));
+        actions::press_tile(s, 3, rune::Mods::default());
+        s.preview_bg = state::PreviewBg::Checker;
     }),
     ("multi", |s| {
         *s = inline_state(fixtures::library(500));
@@ -116,7 +123,10 @@ pub fn app() -> App<State> {
         ..AppSpec::new("Viyal", (1180.0, 760.0), init, view::view)
     };
     rune::set_app_id("com.praveenjuge.viyal");
-    menu::items().into_iter().fold(App::new(spec), App::menu_item)
+    // The split view's title band is centred 24 points down; the traffic lights sit on that line.
+    // Only its empty parts move the window, so the slider and search take their own drags.
+    let app = App::new(spec).chrome(rune::Chrome { traffic_lights: Some((16.0, 17.0)), drag_regions: true, ..rune::Chrome::DEFAULT });
+    menu::items().into_iter().fold(app, App::menu_item)
 }
 
 fn main() {

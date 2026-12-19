@@ -1,7 +1,7 @@
 //! The right pane: a big preview of the selected icon, what it is, and its name, tags and notes.
 
 use rune::{Color, El, SurfaceFit, col, el, row, text};
-use rune_kit::{Badge, Button, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput, glyphs};
+use rune_kit::{Badge, Button, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput, glyphs};
 
 use crate::actions::{self, CopyAs};
 use crate::state::{PreviewBg, State};
@@ -19,15 +19,17 @@ fn bytes(n: u64) -> String {
     if n < 1024 { format!("{n} B") } else { format!("{:.1} KB", n as f64 / 1024.0) }
 }
 
-fn checker(k: &Kit, side: f32) -> El {
-    let cells = 12;
-    let step = side / cells as f32;
+/// A checkerboard wider than any inspector; the stage clips it to its own size.
+fn checker(k: &Kit, height: f32) -> El {
+    const STEP: f32 = 16.0;
+    let rows = (height / STEP).ceil() as usize;
+    let cols = 28;
     let dark = k.c.layer_02;
-    let mut c = col().size(side, side).absolute(0.0, 0.0);
-    for r in 0..cells {
-        let mut line = row().w_full().h(step);
-        for i in 0..cells {
-            line = line.child(el().size(step, step).fill(if (r + i) % 2 == 0 { dark } else { Color::TRANSPARENT }));
+    let mut c = col().size(STEP * cols as f32, height).absolute(0.0, 0.0);
+    for r in 0..rows {
+        let mut line = row().h(STEP);
+        for i in 0..cols {
+            line = line.child(el().size(STEP, STEP).fill(if (r + i) % 2 == 0 { dark } else { Color::TRANSPARENT }));
         }
         c = c.child(line);
     }
@@ -113,7 +115,7 @@ pub fn inspector(s: &State, k: &Kit) -> El {
                 IconButton::new(&glyphs::CLOSE)
                     .label(format!("Remove {t}"))
                     .variant(IconButtonVariant::GhostMuted)
-                    .on_press(move |s: &mut State| actions::remove_tag_named(s, &tag, vec![id]))
+                    .on_press(super::snap(move |s: &mut State| actions::remove_tag_named(s, &tag, vec![id])))
                     .build(k),
             )
     }));
@@ -179,38 +181,23 @@ pub fn inspector(s: &State, k: &Kit) -> El {
     let copy = row()
         .w_full()
         .gap(6.0)
-        .child(Button::new("Copy SVG").disabled(!is_svg).on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Svg, tx)).build(k).key("copy-svg"))
-        .child(
-            Button::new("JSX")
-                .variant(ButtonVariant::Ghost)
-                .disabled(!is_svg)
-                .on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Jsx, tx))
-                .build(k)
-                .key("copy-jsx"),
-        )
-        .child(
-            Button::new("Tailwind")
-                .variant(ButtonVariant::Ghost)
-                .disabled(!is_svg)
-                .on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Tailwind, tx))
-                .build(k)
-                .key("copy-tailwind"),
-        );
+        .child(Button::new("Copy SVG").disabled(!is_svg).on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Svg, tx)).build(k).key("copy-svg").grow(1.0))
+        .child(Button::new("Copy JSX").disabled(!is_svg).on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Jsx, tx)).build(k).key("copy-jsx").grow(1.0));
 
     let mut out = body
         .child(stage)
         .child(bgs)
         .child(name)
         .child(copy)
-        .child(col().w_full().gap(8.0).child(text("Tags").font(k.ty.small_medium).color(k.c.text_muted)).child(tags).child(add_tag))
+        .child(if d.tags.is_empty() { add_tag } else { col().w_full().gap(8.0).child(tags).child(add_tag) })
         .child(notes)
         .child(facts);
     if let Some(svg) = &d.svg {
         let toggle = Button::new(if s.show_source { "Hide Source" } else { "Show Source" })
-            .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut State| s.show_source = !s.show_source)
+            .on_press(super::snap(|s: &mut State| s.show_source = !s.show_source))
             .build(k)
-            .key("source-toggle");
+            .key("source-toggle")
+            .w_full();
         out = out.child(toggle);
         if s.show_source {
             out = out.child(
@@ -241,13 +228,13 @@ fn multi(s: &State, k: &Kit, n: usize) -> El {
         .gap(12.0)
         .child(text(format!("{n} Icons")).font(k.ty.body_medium).color(k.c.text_base))
         .child(add_tag)
-        .child(Button::new("Copy SVG").on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Svg, tx)).build(k).key("copy-svg"))
-        .child(Button::new("Export…").variant(ButtonVariant::Ghost).on_press(|s: &mut State| actions::open_export(s)).build(k).key("export-button"))
+        .child(Button::new("Copy SVG").on_press(|s: &mut State, tx: &mut rune::Tx| actions::copy(s, CopyAs::Svg, tx)).build(k).key("copy-svg").w_full())
+        .child(Button::new("Export…").on_press(super::snap(actions::open_export)).build(k).key("export-button").w_full())
         .child(
             Button::new(if s.scope == viyal_core::Scope::Trash { "Put Back" } else { "Move to Trash" })
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut State| actions::trash_selected(s))
+                .on_press(super::snap(actions::trash_selected))
                 .build(k)
-                .key("trash-button"),
+                .key("trash-button")
+                .w_full(),
         )
 }

@@ -28,17 +28,6 @@ fn jsx_uses_camel_case_and_spreads_props() {
     }
 }
 
-#[test]
-fn tailwind_jsx_follows_text_colour_and_size_classes() {
-    let jsx = to_tailwind_jsx(BRAND, "brand");
-    assert!(jsx.contains("className=\"size-6\""), "{jsx}");
-    assert!(jsx.contains("fill=\"currentColor\""), "{jsx}");
-    assert!(jsx.contains("fill=\"url(#g)\""), "gradients stay: {jsx}");
-    assert!(!jsx.contains("#333"), "{jsx}");
-    let arrow = to_tailwind_jsx(ARROW, "arrow");
-    assert!(!arrow.contains("width=\"24\""), "size comes from classes: {arrow}");
-}
-
 /// Writes components to `tools/jsx-check/out` and runs `tsc` on them with React's types.
 /// Skipped (with a note) when `tools/jsx-check` has no `node_modules`.
 #[test]
@@ -55,7 +44,6 @@ fn jsx_compiles_under_tsc() {
     let mut src = String::new();
     for (name, svg) in cases {
         src.push_str(&to_jsx(svg, name));
-        src.push_str(&to_tailwind_jsx(svg, &format!("{name} tw")));
     }
     std::fs::write(out.join("icons.tsx"), &src).unwrap();
     let status = Command::new(&tsc).arg("-p").arg(&tool).output().unwrap();
