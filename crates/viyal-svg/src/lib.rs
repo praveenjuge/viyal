@@ -14,7 +14,7 @@ pub mod tree;
 
 pub use facts::{Style, SvgFacts, parse_view_box};
 pub use optimize::round_numbers;
-pub use raster::{Raster, mean_abs_diff, png_size, rasterize, rasterize_png, thumbnail_png};
+pub use raster::{Raster, encode_png, mean_abs_diff, png_size, rasterize, rasterize_png, thumbnail_png};
 pub use recolor::recolor;
 
 /// Largest file Viyal imports.

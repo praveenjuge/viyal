@@ -1,0 +1,9 @@
+{
+  "name": "viyal-jsx-check",
+  "private": true,
+  "description": "Type-checks Viyal's JSX copy output with tsc. Used by viyal-export's tests.",
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "typescript": "^7.1.2"
+  }
+}

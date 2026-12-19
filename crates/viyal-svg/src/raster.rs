@@ -59,3 +59,8 @@ pub fn mean_abs_diff(a: &Raster, b: &Raster) -> Option<f64> {
     }
     Some(total as f64 / a.rgba.len() as f64)
 }
+
+/// Encodes a raster as PNG.
+pub fn encode_png(r: &Raster) -> Result<Vec<u8>, SvgError> {
+    rune_image::encode_png_rgba8(r.width, r.height, &r.rgba).map_err(err)
+}

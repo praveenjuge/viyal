@@ -5,3 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+viyal-svg = { version = "0.1.0", path = "../viyal-svg" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

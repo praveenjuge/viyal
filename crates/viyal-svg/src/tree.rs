@@ -80,9 +80,7 @@ pub fn parse(src: &str) -> Result<Element, SvgError> {
             }
             Event::Text(t) => {
                 let raw = std::borrow::Cow::<str>::Borrowed(t.as_ref()).into_owned();
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(Node::Text(raw));
-                }
+                push_text(&mut stack, raw);
             }
             Event::GeneralRef(r) => {
                 // Only the five predefined entities and character references survive; anything
@@ -92,14 +90,10 @@ pub fn parse(src: &str) -> Result<Element, SvgError> {
                 if !ok {
                     return Err(SvgError::Unsafe(format!("entity &{name};")));
                 }
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(Node::Text(format!("&{name};")));
-                }
+                push_text(&mut stack, format!("&{name};"));
             }
             Event::CData(c) => {
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(Node::Text(escape_text(&std::borrow::Cow::<str>::Borrowed(c.as_ref()))));
-                }
+                push_text(&mut stack, escape_text(c.as_ref()));
             }
             Event::DocType(d) => {
                 if std::borrow::Cow::<str>::Borrowed(d.as_ref()).contains("<!ENTITY") {
@@ -114,6 +108,16 @@ pub fn parse(src: &str) -> Result<Element, SvgError> {
         return Err(SvgError::Malformed("unclosed element".into()));
     }
     root.ok_or(SvgError::NotSvg)
+}
+
+/// Appends text to the open element, merging with text right before it.
+fn push_text(stack: &mut [Element], text: String) {
+    let Some(parent) = stack.last_mut() else { return };
+    if let Some(Node::Text(prev)) = parent.children.last_mut() {
+        prev.push_str(&text);
+    } else {
+        parent.children.push(Node::Text(text));
+    }
 }
 
 fn push_child(stack: &mut [Element], root: &mut Option<Element>, node: Node) -> Result<(), SvgError> {
