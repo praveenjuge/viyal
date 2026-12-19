@@ -193,8 +193,7 @@ fn prepare(root: &Path, item: &ImportItem, set: Option<SetId>, group: Option<Gro
 impl Library {
     /// Runs `items` through the pipeline into `target`, reporting progress as it goes.
     pub fn import(&self, items: &[ImportItem], target: &ImportTarget, progress: &mut dyn FnMut(Progress)) -> Result<ImportReport> {
-        let mut report = ImportReport::default();
-        report.icon_ids = Vec::with_capacity(items.len());
+        let mut report = ImportReport { icon_ids: Vec::with_capacity(items.len()), ..ImportReport::default() };
         let total = items.len();
         let mut done = 0usize;
         let mut last_reported = 0usize;
@@ -295,4 +294,57 @@ enum Outcome {
     Added,
     Duplicate,
     Updated,
+}
+
+/// One icon of a downloaded set (an Iconify set, say).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetIcon {
+    pub name: String,
+    pub svg: String,
+    /// Category names, which become search synonyms of the icon's first word.
+    pub categories: Vec<String>,
+}
+
+impl Library {
+    /// Installs or updates a downloaded set. Icons are keyed by `prefix:name`, so an update
+    /// replaces changed icons in place and keeps their tags, groups and notes.
+    pub fn install_set(
+        &self,
+        prefix: &str,
+        name: &str,
+        version: Option<&str>,
+        icons: &[SetIcon],
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(SetId, ImportReport)> {
+        let set = self.iconify_set(prefix, name, version)?;
+        let items: Vec<ImportItem> = icons
+            .iter()
+            .map(|i| ImportItem {
+                name: i.name.replace(['-', '_'], " "),
+                source: Source::Bytes(i.svg.clone().into_bytes()),
+                set_name: None,
+                group_path: Vec::new(),
+                source_key: Some(format!("{prefix}:{}", i.name)),
+            })
+            .collect();
+        let report = self.import(&items, &ImportTarget { set: Some(set), group: None }, progress)?;
+        let mut pairs = Vec::new();
+        for i in icons {
+            let Some(first) = crate::synonyms::words(&i.name).next() else { continue };
+            for c in &i.categories {
+                for w in crate::synonyms::words(c) {
+                    if w != first {
+                        pairs.push((first.clone(), w));
+                    }
+                }
+            }
+        }
+        if !pairs.is_empty() {
+            pairs.sort();
+            pairs.dedup();
+            self.add_synonyms(&pairs)?;
+            self.reindex(&report.icon_ids)?;
+        }
+        Ok((set, report))
+    }
 }

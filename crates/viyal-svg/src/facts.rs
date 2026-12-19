@@ -116,12 +116,11 @@ fn walk_paint(el: &Element, mut inh: Inherited, out: &mut Paint) {
             }
             note_color(f, &mut out.colors);
         }
-        if let Some(s) = inh.stroke.as_deref().filter(|s| !is_none(s)) {
-            if !inh.stroke_width_zero {
+        if let Some(s) = inh.stroke.as_deref().filter(|s| !is_none(s))
+            && !inh.stroke_width_zero {
                 out.stroke = true;
                 note_color(s, &mut out.colors);
             }
-        }
     }
     for child in &el.children {
         if let Node::Element(c) = child {

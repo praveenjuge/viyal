@@ -19,8 +19,10 @@ impl Library {
 
     /// Like [`Self::query`], with what a grid tile shows.
     pub fn query_tiles(&self, scope: Scope, filter: &Filter) -> Result<Vec<Tile>> {
-        self.query_rows(scope, filter, "i.id, i.name, i.hash, i.kind", |r| {
-            Ok(Tile { id: r.get(0)?, name: r.get(1)?, hash: r.get(2)?, kind: Kind::parse(&r.get::<_, String>(3)?).unwrap_or(Kind::Svg) })
+        self.query_rows(scope, filter, "i.id, i.name, i.hash, i.kind, i.color_count", |r| {
+            let kind = Kind::parse(&r.get::<_, String>(3)?).unwrap_or(Kind::Svg);
+            let colors: u32 = r.get(4)?;
+            Ok(Tile { id: r.get(0)?, name: r.get(1)?, hash: r.get(2)?, kind, mono: kind == Kind::Svg && colors <= 1 })
         })
     }
 

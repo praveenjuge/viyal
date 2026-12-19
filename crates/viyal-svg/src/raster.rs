@@ -48,7 +48,7 @@ pub fn mean_abs_diff(a: &Raster, b: &Raster) -> Option<f64> {
         return None;
     }
     let mut total = 0u64;
-    for (pa, pb) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
+    for (pa, pb) in a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0.iter()) {
         let (aa, ab) = (u32::from(pa[3]), u32::from(pb[3]));
         for c in 0..3 {
             let va = u32::from(pa[c]) * aa / 255;

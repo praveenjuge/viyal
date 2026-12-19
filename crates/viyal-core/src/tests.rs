@@ -31,7 +31,7 @@ fn import_folder_makes_sets_and_groups_and_dedupes() {
     std::fs::write(src.join("notes.txt"), "skip me").unwrap();
     std::fs::write(src.join(".hidden.svg"), svg_variant(4)).unwrap();
 
-    let items = collect_paths(&[src.clone()]);
+    let items = collect_paths(std::slice::from_ref(&src));
     assert_eq!(items.len(), 3);
     let report = lib.import(&items, &ImportTarget::default(), &mut |_| {}).unwrap();
     assert_eq!((report.added, report.duplicates, report.sets_created.len()), (3, 0, 1));
@@ -263,7 +263,7 @@ fn import_5000_svgs_quickly() {
     fixtures::write_folder(&src, 5000).unwrap();
     let started = Instant::now();
     let mut reports = 0;
-    let report = lib.import(&collect_paths(&[src.clone()]), &ImportTarget::default(), &mut |_| reports += 1).unwrap();
+    let report = lib.import(&collect_paths(std::slice::from_ref(&src)), &ImportTarget::default(), &mut |_| reports += 1).unwrap();
     let took = started.elapsed();
     assert_eq!(report.added, 5000, "{:?}", report.failed.first());
     assert!(reports >= 25, "progress every 200: {reports}");

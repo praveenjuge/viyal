@@ -11,3 +11,10 @@ path = "src/main.rs"
 [dependencies]
 rune = { workspace = true }
 rune-kit = { workspace = true }
+viyal-core = { workspace = true }
+viyal-export = { workspace = true }
+viyal-iconify = { workspace = true }
+viyal-svg = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"

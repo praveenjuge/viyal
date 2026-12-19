@@ -83,7 +83,7 @@ fn export_writes_svg_and_png_scales_with_colour() {
     assert_eq!(viyal_svg::png_size(&at3), Some((96, 96)));
     // A red stroke really is red in the PNG.
     let raster = viyal_svg::rasterize_png(&at3, 96).unwrap();
-    let reddest = raster.rgba.chunks_exact(4).filter(|p| p[3] > 200).map(|p| (p[0], p[1], p[2])).max().unwrap();
+    let reddest = raster.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).map(|p| (p[0], p[1], p[2])).max().unwrap();
     assert!(reddest.0 > 200 && reddest.1 < 40 && reddest.2 < 40, "{reddest:?}");
     // PNG sources never upscale past their own size.
     let photo = std::fs::read(dir.path().join("mine-photo@3x.png")).unwrap();

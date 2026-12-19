@@ -42,11 +42,10 @@ pub fn optimize_tree(root: &mut Element) {
 
 fn collect_refs(el: &Element, ids: &mut HashSet<String>) {
     for (k, v) in &el.attrs {
-        if local_name(k) == "href" {
-            if let Some(id) = v.trim().strip_prefix('#') {
+        if local_name(k) == "href"
+            && let Some(id) = v.trim().strip_prefix('#') {
                 ids.insert(id.to_owned());
             }
-        }
         let mut rest = v.as_str();
         while let Some(i) = rest.find("url(") {
             let after = rest[i + 4..].trim_start_matches(['\'', '"', ' ']);

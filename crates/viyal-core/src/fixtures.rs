@@ -54,7 +54,7 @@ pub fn set_name(i: usize) -> &'static str {
 /// SVG source for fixture icon `i`: a 24 × 24 stroke or fill icon of a few shapes.
 pub fn svg(i: usize) -> String {
     let mut r = Lcg(i as u64 * 2_654_435_761 + 17);
-    let stroke = i % 3 != 0;
+    let stroke = !i.is_multiple_of(3);
     let mut body = String::new();
     for _ in 0..(2 + r.range(3)) {
         match r.range(3) {

@@ -114,13 +114,12 @@ pub fn export(icons: &[ExportIcon<'_>], dir: &Path, options: &ExportOptions) -> 
         } else {
             None
         };
-        if options.svg {
-            if let Some(text) = &svg_text {
+        if options.svg
+            && let Some(text) = &svg_text {
                 let path = dir.join(format!("{stem}.svg"));
                 std::fs::write(&path, text)?;
                 written.push(path);
             }
-        }
         if options.png || (options.svg && !icon.is_svg) {
             let mut scales = options.scales.clone();
             if scales.is_empty() {

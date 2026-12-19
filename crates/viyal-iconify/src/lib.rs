@@ -206,12 +206,11 @@ impl Client {
             let part: IconSetJson = serde_json::from_str(&text).map_err(|e| Error::Json(e.to_string()))?;
             if first {
                 first = false;
-                if let (Some(dir), Some(stamp)) = (&self.cache, part.last_modified) {
-                    if let Some(cached) = read_cached_set(dir, prefix, stamp) {
+                if let (Some(dir), Some(stamp)) = (&self.cache, part.last_modified)
+                    && let Some(cached) = read_cached_set(dir, prefix, stamp) {
                         progress(total, total);
                         return Ok(download_from(prefix, &cached, list.categories_of()));
                     }
-                }
                 merged.prefix = part.prefix.clone();
                 merged.last_modified = part.last_modified;
                 merged.left = part.left;
@@ -229,11 +228,10 @@ impl Client {
             }
             progress(((i + 1) * BATCH).min(total), total);
         }
-        if let (Some(dir), Some(stamp)) = (&self.cache, merged.last_modified) {
-            if let Ok(text) = serde_json::to_string(&merged) {
+        if let (Some(dir), Some(stamp)) = (&self.cache, merged.last_modified)
+            && let Ok(text) = serde_json::to_string(&merged) {
                 write_cache(dir, &format!("{prefix}@{stamp}.json"), &text);
             }
-        }
         Ok(download_from(prefix, &merged, list.categories_of()))
     }
 }
@@ -248,7 +246,7 @@ fn parse_collections(text: &str) -> Result<Vec<Collection>> {
             c
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 

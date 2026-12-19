@@ -30,7 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Row};
 
 pub use filter::{Filter, Scope, SizeRange};
-pub use import::{ImportItem, ImportReport, ImportTarget, Progress, collect_paths};
+pub use import::{ImportItem, ImportReport, ImportTarget, Progress, SetIcon, Source, collect_paths};
 pub use store::ThumbSide;
 pub use undo::Change;
 pub use viyal_svg::Style;
@@ -177,11 +177,21 @@ pub struct Tile {
     pub name: String,
     pub hash: String,
     pub kind: Kind,
+    /// One colour (or `currentColor`) only, so the grid can tint it to the theme.
+    pub mono: bool,
 }
 
 /// The thumbnail for content `hash` in the library at `root`, without a query.
 pub fn thumb_path_for(root: &Path, hash: &str) -> PathBuf {
     store::thumb_path(root, hash)
+}
+
+/// The file used for drag, copy and export, without a query: the optimized SVG, or the PNG.
+pub fn export_path_for(root: &Path, hash: &str, kind: Kind) -> PathBuf {
+    match kind {
+        Kind::Svg => store::optimized_path(root, hash),
+        Kind::Png => store::original_path(root, hash, kind),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

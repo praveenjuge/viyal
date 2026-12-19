@@ -1,14 +1,124 @@
-use rune::tok;
-use rune::{AppSpec, Cx, El, col, text};
+//! Viyal: a fast, local icon library for macOS.
 
-#[derive(Default)]
-struct State;
+#![forbid(unsafe_code)]
 
-fn view(_: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    col().w_full().h_full().center().fill(t.bg).child(text("Viyal").color(t.text))
+mod actions;
+mod db;
+mod fixtures;
+mod keys;
+mod menu;
+mod state;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rune::{App, AppSpec, ImageCache, Tx, Waker};
+
+use crate::db::{Db, Inbox};
+use crate::state::State;
+
+/// The library to open: `VIYAL_LIBRARY` when set, else the one in Application Support.
+fn library_root() -> PathBuf {
+    std::env::var_os("VIYAL_LIBRARY").map_or_else(viyal_core::default_root, PathBuf::from)
+}
+
+fn init() -> State {
+    let inbox = Inbox::default();
+    let db = Db::spawn(library_root(), inbox.clone());
+    let mut s = State::new(db, inbox);
+    actions::refresh(&mut s);
+    s
+}
+
+fn setup(s: &mut State, waker: Waker) {
+    s.inbox.set_waker(waker.clone());
+    s.images = Some(ImageCache::new(waker));
+}
+
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.now = now;
+    let mut changed = db::drain(s);
+    let before = s.notes.len();
+    s.notes.retain(|n| n.until > now);
+    changed |= s.notes.len() != before;
+    if let Some(next) = s.notes.iter().map(|n| n.until).reduce(f64::min) {
+        tx.wake_at(next);
+    }
+    changed
+}
+
+/// A state for scenes and tests: an inline library at `root` and thumbnails loaded right away.
+pub fn inline_state(root: PathBuf) -> State {
+    let inbox = Inbox::default();
+    let mut s = State::new(Db::inline(root), inbox);
+    s.images = Some(ImageCache::new(Arc::new(|| {})));
+    actions::refresh(&mut s);
+    s
+}
+
+type Scene = (&'static str, fn(&mut State));
+
+const SCENES: &[Scene] = &[
+    ("empty", |s| *s = inline_state(fixtures::library(0))),
+    ("library-500", |s| *s = inline_state(fixtures::library(500))),
+    ("library-50k", |s| *s = inline_state(fixtures::library(50_000))),
+    ("selected", |s| {
+        *s = inline_state(fixtures::library(500));
+        actions::press_tile(s, 3, rune::Mods::default());
+    }),
+    ("multi", |s| {
+        *s = inline_state(fixtures::library(500));
+        for i in 0..6 {
+            actions::press_tile(s, i, rune::Mods { cmd: true, ..rune::Mods::default() });
+        }
+    }),
+    ("search", |s| {
+        *s = inline_state(fixtures::library(500));
+        s.search = rune::TextEdit::new("arow");
+        actions::refresh_grid(s);
+    }),
+    ("filters", |s| {
+        *s = inline_state(fixtures::library(500));
+        s.filter.styles.push(viyal_core::Style::Stroke);
+        actions::refresh_grid(s);
+        s.filter_open = true;
+    }),
+    ("export", |s| {
+        *s = inline_state(fixtures::library(500));
+        actions::press_tile(s, 0, rune::Mods::default());
+        actions::open_export(s);
+    }),
+    ("iconify", |s| {
+        *s = inline_state(fixtures::library(0));
+        s.modal = Some(state::Modal::Iconify(fixtures::iconify_form()));
+    }),
+    ("empty-trash", |s| {
+        *s = inline_state(fixtures::library(500));
+        s.modal = Some(state::Modal::EmptyTrash);
+    }),
+    ("error", |s| {
+        *s = State::new(Db::Closed { reason: "The disk is full.".into() }, Inbox::default());
+        s.loaded = true;
+    }),
+];
+
+pub fn app() -> App<State> {
+    let spec = AppSpec::<State> {
+        min_size: Some((720.0, 480.0)),
+        scenes: SCENES,
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(keys::on_key),
+        ..AppSpec::new("Viyal", (1180.0, 760.0), init, view::view)
+    };
+    rune::set_app_id("com.praveenjuge.viyal");
+    menu::items().into_iter().fold(App::new(spec), App::menu_item)
 }
 
 fn main() {
-    rune::run(AppSpec::new("Viyal", (960.0, 640.0), State::default, view));
+    app().run();
 }
