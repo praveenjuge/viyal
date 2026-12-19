@@ -301,3 +301,23 @@ fn every_scene_renders() {
         assert!(rt.find("shell").is_some(), "scene {name} renders the window");
     }
 }
+
+/// Search stays under 50 ms on a 50,000-icon library. Slow to set up the first time, so run it
+/// on purpose: `cargo test --release -p viyal-app -- --ignored search_is_fast`.
+#[test]
+#[ignore]
+fn search_is_fast_on_50k_icons() {
+    let lib = Library::open(crate::fixtures::library(50_000)).expect("library");
+    for text in ["arrow", "arow", "bell plus", "zzzz", "a"] {
+        let filter = viyal_core::Filter { text: text.into(), ..Default::default() };
+        lib.query_tiles(Scope::All, &filter).expect("warm");
+        let start = std::time::Instant::now();
+        let n = lib.query_tiles(Scope::All, &filter).expect("query").len();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!("{text:>10}: {n:>6} results in {ms:.1} ms");
+        assert!(ms < 50.0, "searching {text:?} took {ms:.1} ms");
+    }
+    let start = std::time::Instant::now();
+    let all = lib.query_tiles(Scope::All, &viyal_core::Filter::default()).expect("all").len();
+    println!("       all: {all:>6} tiles in {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+}

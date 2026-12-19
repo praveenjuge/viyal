@@ -19,10 +19,18 @@ pub fn cell_size(z: f32) -> (f32, f32) {
     (w, z + 20.0 + LABEL_H)
 }
 
+/// The cell size stretched so each row fills the grid's width.
+pub fn fitted_cell(s: &State) -> (f32, f32) {
+    let (w, h) = cell_size(s.zoom);
+    let cols = actions::columns(s) as f32;
+    let inner = (s.grid_width - 2.0 * PAD).max(w);
+    (((inner - GAP * (cols - 1.0)) / cols).floor().max(w), h)
+}
+
 fn tile(s: &State, k: &Kit, i: usize) -> El {
     let t = &s.tiles[i];
     let id = t.id;
-    let (w, h) = cell_size(s.zoom);
+    let (w, h) = fitted_cell(s);
     let selected = s.selected.contains(&id);
     let side = s.zoom;
     let mut thumb = el().size(side, side);
@@ -161,7 +169,7 @@ fn row_gap(a: El, b: El) -> El {
 }
 
 pub fn grid(s: &State, k: &Kit) -> El {
-    let cell = cell_size(s.zoom);
+    let cell = fitted_cell(s);
     let body = if s.tiles.is_empty() {
         empty(s, k)
     } else {
@@ -176,7 +184,7 @@ pub fn grid(s: &State, k: &Kit) -> El {
             .label("Icons")
             .multiselectable(true)
             .virtual_grid(s.tiles.len(), cell, |s: &State, i| Cow::Borrowed(s.tile_keys[i].as_str()), move |s: &State, i| tile(s, &kit, i))
-            .virtual_rows_version((s.query_gen, s.zoom.to_bits(), s.sel_gen, s.dark))
+            .virtual_rows_version((s.query_gen, s.zoom.to_bits(), cell.0.to_bits(), s.sel_gen, s.dark))
     };
     let over = s.drop_target.as_deref() == Some("grid");
     col()

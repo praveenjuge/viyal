@@ -23,6 +23,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .sidebar(&s.sidebar_pane, |s: &mut State| &mut s.sidebar_pane, sidebar::sidebar(s, &k))
         .inspector(&s.inspector_pane, |s: &mut State| &mut s.inspector_pane, inspector::inspector(s, &k))
         .toolbar(toolbar)
+        .titlebar_inset(cx.titlebar_inset())
         .build(&k)
         .key("shell");
     dialogs::dialogs(s, &k, &mut layer);
