@@ -664,10 +664,10 @@ pub fn choose_files(_: &mut State, tx: &mut Tx) {
         allow_directories: true,
         ..rune::FileDialogOptions::default()
     };
-    tx.open_files(options, |s: &mut State, res, _| {
-        if let Ok(Some(paths)) = res {
-            import_paths(s, paths);
-        }
+    tx.open_files(options, |s: &mut State, res, _| match res {
+        Ok(Some(paths)) => import_paths(s, paths),
+        Ok(None) => {}
+        Err(e) => s.note("Couldn't open the file picker", Some(e.to_string()), false),
     });
 }
 
@@ -703,7 +703,11 @@ pub fn run_export(s: &mut State, tx: &mut Tx) {
     let ids = s.selection();
     let dialog = rune::FileDialogOptions { title: "Export To".into(), ..rune::FileDialogOptions::default() };
     tx.open_folder(dialog, move |s: &mut State, res, _| {
-        let Ok(Some(dir)) = res else { return };
+        let dir = match res {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return,
+            Err(e) => return s.note("Couldn't open the folder picker", Some(e.to_string()), false),
+        };
         if let Some(Modal::Export(f)) = &mut s.modal {
             f.busy = true;
         }

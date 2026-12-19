@@ -63,13 +63,6 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .build(k)
         .key("zoom");
 
-    let import = IconButton::new(&icons::IMPORT).label("Import Icons").variant(IconButtonVariant::GhostMuted).on_press(actions::choose_files).build(k).key("import-button");
-    let iconify = IconButton::new(&icons::GLOBE)
-        .label("Browse Iconify")
-        .variant(IconButtonVariant::GhostMuted)
-        .on_press(super::snap(actions::open_iconify))
-        .build(k)
-        .key("iconify-button");
     let inspector = IconButton::new(&shell::INSPECTOR)
         .variant(IconButtonVariant::GhostMuted)
         .expanded(s.inspector_pane.is_open())
@@ -81,7 +74,7 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     Toolbar::new()
         .label(s.scope_title())
         .leading(row().gap(8.0).center_y().child(search).child(filters))
-        .trailing(row().gap(4.0).center_y().child(zoom).child(import).child(iconify).child(inspector))
+        .trailing(row().gap(4.0).center_y().child(zoom).child(inspector))
 }
 
 fn heading(k: &Kit, label: &str) -> El {
@@ -135,13 +128,6 @@ fn filter_panel(s: &State, k: &Kit) -> El {
         .child(section("Type", kinds))
         .child(section("Style", styles))
         .child(section("Size", sizes));
-    if !s.sets.is_empty() {
-        let sets = s.sets.iter().map(|x| {
-            let id = x.id;
-            check(k, format!("f-set-{id}"), &x.name, f.sets.contains(&id), move |s| toggle(&mut s.filter.sets, id))
-        });
-        body = body.child(section("Sets", wrap().children(sets)));
-    }
     if !s.tags.is_empty() {
         let tags = s.tags.iter().map(|x| {
             let id = x.id;

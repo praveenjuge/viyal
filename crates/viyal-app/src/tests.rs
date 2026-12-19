@@ -179,6 +179,24 @@ fn dropping_files_imports_them_and_paste_adds_an_icon() {
 }
 
 #[test]
+fn import_icons_in_the_sidebar_opens_the_file_picker() {
+    let (dir, mut rt) = app_with(0);
+    let drop = dir.path().join("picked");
+    std::fs::create_dir_all(&drop).expect("picked");
+    viyal_core::fixtures::write_folder(&drop, 3).expect("svgs");
+    click(&mut rt, "side-import");
+    assert!(rt.file_dialog().is_some(), "the picker opens");
+    assert!(rt.file_dialog_multiple(), "several files at once");
+    rt.resolve_file_dialog_files(Some(vec![drop])).expect("answer");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.totals.all, 3);
+
+    click(&mut rt, "side-iconify");
+    assert!(matches!(rt.state.modal, Some(crate::state::Modal::Iconify(_))));
+}
+
+#[test]
 fn groups_tags_and_smart_collections() {
     let (_dir, mut rt) = app_with(30);
     click(&mut rt, "side-new-group");

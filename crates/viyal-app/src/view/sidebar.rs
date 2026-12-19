@@ -91,6 +91,16 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             actions::import_paths,
         ),
         scope_row(s, "Recent", &icons::RECENT, s.totals.recent, Scope::Recent).build(k).key("side-recent"),
+        SidebarRow::new("Browse Iconify")
+            .icon(&icons::GLOBE)
+            .selected(matches!(s.modal, Some(crate::state::Modal::Iconify(_))))
+            .on_select(|s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                actions::open_iconify(s)
+            })
+            .build(k)
+            .key("side-iconify"),
+        SidebarRow::new("Import Icons").icon(&icons::IMPORT).on_select(actions::choose_files).build(k).key("side-import"),
     ]);
 
     let set_rows = s.sets.iter().map(|set| {
