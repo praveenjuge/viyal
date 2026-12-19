@@ -62,7 +62,8 @@ footer.site {
   color: var(--muted);
 }
 footer.site .wrap { display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: space-between; }
-footer.site nav { display: flex; gap: 22px; }
+footer.site nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+footer.site nav a { white-space: nowrap; }
 footer.site a { color: var(--muted); text-decoration: none; }
 footer.site a:hover { color: var(--ink); }
 

@@ -123,6 +123,8 @@ jobs:
             fi
           fi
           rm -f "$RUNNER_TEMP/notary.p8"
+          # A copy under a fixed name, so releases/latest/download/Viyal.dmg always gets the newest.
+          cp "$DMG" dist/Viyal.dmg
           ls -la dist
 
       - name: Update manifest

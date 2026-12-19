@@ -2,6 +2,21 @@
 import Base from "../layouts/Base.astro";
 import { DMG_URL } from "../lib/links";
 
+const schema = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Viyal",
+  description: "A free, fast, open-source icon manager for Mac.",
+  url: "https://viyal.praveenjuge.com",
+  downloadUrl: DMG_URL,
+  applicationCategory: "DesignApplication",
+  operatingSystem: "macOS 15 or later",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  license: "https://opensource.org/licenses/MIT",
+  image: "https://viyal.praveenjuge.com/og.png",
+  screenshot: "https://viyal.praveenjuge.com/screenshot.webp",
+  author: { "@type": "Person", name: "Praveen Juge", url: "https://praveenjuge.com" },
+};
 const brew = "brew trust praveenjuge/tap\nbrew install --cask praveenjuge/tap/viyal";
 
 const features = [
@@ -38,9 +53,9 @@ const features = [
 ];
 ---
 
-<Base>
+<Base schema={schema}>
   <section class="hero narrow">
-    <img class="app-icon" src="/icon-512.png" alt="Viyal app icon" width="88" height="88" />
+    <img class="app-icon" src="/icon-192.webp" alt="Viyal app icon" width="88" height="88" fetchpriority="high" />
     <h1>Every icon, one place</h1>
     <p class="lede">A free, fast, open-source icon manager for Mac.</p>
     <a class="button" href={DMG_URL}>
@@ -50,7 +65,7 @@ const features = [
   </section>
 
   <section class="wrap shot">
-    <img src="/screenshot.webp" alt="Viyal showing the Vadivam icon set" width="2496" height="1656" loading="eager" />
+    <img src="/screenshot-1600.webp" srcset="/screenshot-1000.webp 1000w, /screenshot-1600.webp 1600w, /screenshot.webp 2496w" sizes="(max-width: 1128px) calc(100vw - 48px), 1080px" alt="Viyal showing the Vadivam icon set" width="2496" height="1656" fetchpriority="high" decoding="async" />
   </section>
 
   <section class="wrap features">
@@ -67,7 +82,7 @@ const features = [
 
   <section class="wrap demo">
     <h2>Search as You Type</h2>
-    <video src="/demo.mp4" poster="/demo-poster.jpg" autoplay muted loop playsinline width="1440" height="926" aria-label="Searching the Vadivam set for heart icons and zooming in"></video>
+    <video data-src="/demo.mp4" poster="/demo-poster.webp" preload="none" muted loop playsinline width="1440" height="926" aria-label="Searching the Vadivam set for heart icons and zooming in"></video>
   </section>
 
   <section class="narrow brew-wrap">
@@ -80,6 +95,18 @@ const features = [
 </Base>
 
 <script>
+  // Start the demo only once it scrolls into view, so it doesn't compete with the first paint.
+  const video = document.querySelector<HTMLVideoElement>("video[data-src]");
+  if (video) {
+    new IntersectionObserver((entries, io) => {
+      if (!entries[0].isIntersecting) return;
+      io.disconnect();
+      video.src = video.dataset.src ?? "";
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) video.play().catch(() => {});
+      else video.controls = true;
+    }, { rootMargin: "300px" }).observe(video);
+  }
+
   for (const b of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     b.addEventListener("click", async () => {
       await navigator.clipboard.writeText(b.dataset.copy ?? "");
@@ -117,6 +144,7 @@ const features = [
     filter: drop-shadow(0 8px 14px rgb(0 0 0 / 0.14));
   }
   h1 {
+    text-wrap: balance;
     font-size: clamp(30px, 4.6vw, 42px);
     font-weight: 600;
     line-height: 1.1;
@@ -124,6 +152,7 @@ const features = [
     margin: 22px 0 10px;
   }
   .lede {
+    text-wrap: balance;
     font-size: 17px;
     color: var(--muted);
     margin: 0 0 28px;
@@ -147,7 +176,7 @@ const features = [
   }
   .brew pre {
     margin: 0;
-    padding: 14px 18px;
+    padding: 14px 92px 14px 18px;
     font: 13.5px/1.7 ui-monospace, "SF Mono", Menlo, monospace;
     color: var(--ink);
     overflow-x: auto;
@@ -209,6 +238,15 @@ const features = [
     font-size: clamp(22px, 3vw, 28px);
     font-weight: 600;
     margin: 0 0 24px;
+  }
+  @media (max-width: 560px) {
+    .hero { padding-top: 72px; }
+    .lede { font-size: 16px; }
+    .shot { margin-top: 48px; }
+    .features { gap: 28px; margin-top: 64px; }
+    .demo, .brew-wrap { margin-top: 80px; }
+    .brew pre { padding: 14px 12px 6px 16px; font-size: 12px; }
+    .brew button { position: static; translate: none; margin: 0 0 12px 16px; }
   }
   .demo video {
     display: block;
