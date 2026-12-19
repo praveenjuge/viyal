@@ -61,3 +61,9 @@ pub static SMART: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 3.5H6.5L8 5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6 8.75H10M8 6.75V10.75" stroke="currentColor"/>"#,
 };
+
+pub static UPDATE: Icon = Icon {
+    name: "viyal-update",
+    view: 16.0,
+    body: r#"<path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.5H10.5" stroke="currentColor"/>"#,
+};

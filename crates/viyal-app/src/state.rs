@@ -173,6 +173,9 @@ pub struct State {
     pub notes: Vec<Note>,
     pub note_seq: u64,
     pub modal: Option<Modal>,
+    pub updater: Option<crate::update::Updater>,
+    /// A "Check for Updates" is waiting on its answer, which then shows as a note.
+    pub update_check_pending: bool,
     pub importing: Option<Progress>,
     pub error: Option<String>,
 }
@@ -231,6 +234,8 @@ impl State {
             notes: Vec::new(),
             note_seq: 0,
             modal: None,
+            updater: None,
+            update_check_pending: false,
             importing: None,
             error,
         }
@@ -291,6 +296,10 @@ impl State {
     /// Drops every cached handle (after a library change rewrote thumbnails).
     pub fn forget_thumbs(&mut self) {
         self.thumbs.borrow_mut().clear();
+    }
+
+    pub fn update_status(&self) -> Option<crate::update::Status> {
+        self.updater.as_ref().and_then(crate::update::Updater::status)
     }
 
     pub fn note(&mut self, title: impl Into<String>, body: Option<String>, undo: bool) {

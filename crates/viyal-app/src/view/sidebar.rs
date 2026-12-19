@@ -266,7 +266,18 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             menu(press, tx, &[("empty", "Empty Trash…")], |s, _, _| s.modal = Some(crate::state::Modal::EmptyTrash));
         },
     );
-    Sidebar::new().section(library).section(sets).section(groups).section(tags).section(smart).footer(trash_row).build(k).key("sidebar")
+    let footer = match s.update_status() {
+        Some(status) => {
+            let label = match status {
+                crate::update::Status::Ready(v) => format!("Restart to Update to {v}"),
+                crate::update::Status::Installing => "Updating…".into(),
+            };
+            let update_row = SidebarRow::new(label).icon(&icons::UPDATE).on_select(|s: &mut State, _| actions::install_update(s)).build(k).key("side-update");
+            rune::col().w_full().child(update_row).child(trash_row)
+        }
+        None => trash_row,
+    };
+    Sidebar::new().section(library).section(sets).section(groups).section(tags).section(smart).footer(footer).build(k).key("sidebar")
 }
 
 fn toggle(s: &mut State, section: &'static str) {

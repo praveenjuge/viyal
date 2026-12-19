@@ -849,3 +849,36 @@ fn install_download(s: &mut State, name: String, d: viyal_iconify::SetDownload) 
         })
     });
 }
+
+/// Takes in news from the updater. True when the window should redraw.
+pub fn poll_updates(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(up) = s.updater.as_mut() else { return false };
+    let changed = up.poll();
+    if up.take_quit() {
+        tx.quit();
+    }
+    if s.update_check_pending
+        && let Some(line) = s.updater.as_ref().and_then(crate::update::Updater::check_result)
+    {
+        s.update_check_pending = false;
+        s.note(line, None, false);
+        return true;
+    }
+    changed
+}
+
+pub fn check_updates(s: &mut State) {
+    match s.updater.as_mut() {
+        Some(up) => {
+            up.check();
+            s.update_check_pending = true;
+        }
+        None => s.note("This copy of Viyal can't update itself", None, false),
+    }
+}
+
+pub fn install_update(s: &mut State) {
+    if let Some(up) = s.updater.as_mut() {
+        up.install();
+    }
+}

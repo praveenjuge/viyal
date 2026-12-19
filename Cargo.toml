@@ -29,6 +29,7 @@ viyal-svg = { path = "crates/viyal-svg" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "92819f25cdc4095386f09e4dc01f67701f904b90", features = ["native-file-dialog"] }
 rune-image = { git = "https://github.com/anomalyco/rune", rev = "92819f25cdc4095386f09e4dc01f67701f904b90", default-features = false, features = ["svg", "png"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "92819f25cdc4095386f09e4dc01f67701f904b90" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "92819f25cdc4095386f09e4dc01f67701f904b90" }
 
 [profile.dev.package."*"]
 opt-level = 2

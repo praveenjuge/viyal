@@ -10,6 +10,8 @@ A fast, open-source icon manager for macOS.
 - Install free icon sets from Iconify
 - Export at any size and colour
 
+![Searching the Vadivam set in Viyal](assets/demo.gif)
+
 ## Install
 
 ```sh

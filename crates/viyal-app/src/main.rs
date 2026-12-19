@@ -8,6 +8,7 @@ mod fixtures;
 mod keys;
 mod menu;
 mod state;
+mod update;
 mod view;
 
 #[cfg(test)]
@@ -36,12 +37,14 @@ fn init() -> State {
 
 fn setup(s: &mut State, waker: Waker) {
     s.inbox.set_waker(waker.clone());
-    s.images = Some(ImageCache::new(waker));
+    s.images = Some(ImageCache::new(waker.clone()));
+    s.updater = update::Updater::start(waker);
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
     let mut changed = db::drain(s);
+    changed |= actions::poll_updates(s, tx);
     // Results arriving from the library thread land at once.
     tx.instant();
     let before = s.notes.len();
@@ -134,5 +137,6 @@ pub fn app() -> App<State> {
 }
 
 fn main() {
+    update::run_if_asked();
     app().run();
 }

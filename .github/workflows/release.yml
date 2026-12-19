@@ -10,7 +10,7 @@ name: Release
 #   APPLE_NOTARY_KEY_BASE64 App Store Connect API key (.p8), base64
 #   APPLE_NOTARY_KEY_ID     That key's ID
 #   APPLE_NOTARY_ISSUER_ID  That key's issuer ID
-#   UPDATE_SIGNING_KEY      Ed25519 seed from `rune-update-sign keygen`, for latest.json
+#   UPDATE_SIGNING_KEY      Ed25519 seed for latest.json (scripts/setup-update-key.sh sets it)
 
 on:
   push:
@@ -106,7 +106,12 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "No update key, skipping latest.json"; exit 0; fi
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            # The app checks updates against the public key in update-key.txt; without the secret
+            # half there's nothing to sign with, so a build that expects updates must not ship.
+            if [ -s crates/viyal-app/src/update-key.txt ]; then echo "UPDATE_SIGNING_KEY is missing" >&2; exit 1; fi
+            echo "No update key, skipping latest.json"; exit 0
+          fi
           ZIP="$(ls dist/*.zip | head -1)"
           BASE="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}"
           rune-update-sign manifest --app viyal --artifact desktop --channel stable \
