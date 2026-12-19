@@ -1,0 +1,13 @@
+[package]
+name = "viyal-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "viyal"
+path = "src/main.rs"
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }

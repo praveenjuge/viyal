@@ -1,0 +1,9 @@
+/target
+/dist
+.DS_Store
+*.p12
+*.pem
+*.key
+.env
+.env.*
+/fixtures/generated
