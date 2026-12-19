@@ -117,7 +117,7 @@ pub struct State {
     pub inbox: Inbox,
     pub root: Option<PathBuf>,
     pub images: Option<ImageCache>,
-    thumbs: RefCell<HashMap<String, (Image, u64)>>,
+    thumbs: RefCell<HashMap<(String, u32), (Image, u64)>>,
     thumb_tick: std::cell::Cell<u64>,
     pub now: f64,
 
@@ -259,21 +259,27 @@ impl State {
     }
 
     /// The thumbnail's pixels, loading it in the background the first time.
-    pub fn thumb(&self, tile: &Tile) -> Option<Pixels> {
+    /// The icon drawn `side` points wide. SVGs rasterize from their own file at that size
+    /// (rounded up to 32-point steps, at 2x for Retina screens), so they stay sharp at every
+    /// zoom; PNGs load their original.
+    pub fn thumb(&self, tile: &Tile, side: f32) -> Option<Pixels> {
         let cache = self.images.as_ref()?;
         let root = self.root.as_ref()?;
         let tick = self.thumb_tick.get() + 1;
         self.thumb_tick.set(tick);
+        let step = if tile.kind == viyal_core::Kind::Svg { ((side / 32.0).ceil() * 32.0).max(32.0) as u32 } else { 0 };
+        let key = (tile.hash.clone(), step);
         let mut thumbs = self.thumbs.borrow_mut();
-        if let Some((img, used)) = thumbs.get_mut(&tile.hash) {
+        if let Some((img, used)) = thumbs.get_mut(&key) {
             *used = tick;
             return Some(img.pixels().clone());
         }
-        let img = cache.file(viyal_core::thumb_path_for(root, &tile.hash), 64.0, 2.0);
+        let path = viyal_core::export_path_for(root, &tile.hash, tile.kind);
+        let img = cache.file(path, step.max(32) as f32, 2.0);
         let px = img.pixels().clone();
-        thumbs.insert(tile.hash.clone(), (img, tick));
+        thumbs.insert(key, (img, tick));
         if thumbs.len() > THUMB_CACHE {
-            let mut ages: Vec<(u64, String)> = thumbs.iter().map(|(k, (_, t))| (*t, k.clone())).collect();
+            let mut ages: Vec<(u64, (String, u32))> = thumbs.iter().map(|(k, (_, t))| (*t, k.clone())).collect();
             ages.sort_unstable();
             for (_, k) in ages.into_iter().take(THUMB_CACHE / 4) {
                 thumbs.remove(&k);

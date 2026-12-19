@@ -57,7 +57,7 @@ pub fn inspector(s: &State, k: &Kit) -> El {
     let tile = s.index_of.get(&d.icon.id).map(|&i| &s.tiles[i]);
     let mut img = el().size(side * 0.6, side * 0.6);
     if let Some(t) = tile
-        && let Some(px) = s.thumb(t)
+        && let Some(px) = s.thumb(t, side * 0.6)
     {
         img = img.pixels_fit(&px, SurfaceFit::Fit);
         if t.mono {

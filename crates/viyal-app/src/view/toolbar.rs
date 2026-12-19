@@ -1,6 +1,6 @@
 //! The toolbar: search, filters, zoom, import and the inspector toggle.
 
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::shell::{self, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, IconButton, IconButtonVariant, Kit, Popover, SegmentedControl, Slider, TextInput, glyphs};
 use viyal_core::{Kind, SizeRange, Style};
@@ -47,8 +47,8 @@ pub fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .key("filter-button");
     let filters = Popover::new("filter-popover")
         .trigger(filter_button)
-        .title("Filters")
-        .width(300.0)
+        .label("Filters")
+        .width(320.0)
         .open(s.filter_open)
         .on_close(|s: &mut State| s.filter_open = false)
         .child(filter_panel(s, k))
@@ -109,12 +109,10 @@ fn toggle<T: PartialEq + Copy>(list: &mut Vec<T>, v: T) {
 
 fn filter_panel(s: &State, k: &Kit) -> El {
     let f = &s.filter;
-    let kinds = row()
-        .gap(16.0)
+    let kinds = wrap()
         .child(check(k, "f-svg".into(), "SVG", f.kinds.contains(&Kind::Svg), |s| toggle(&mut s.filter.kinds, Kind::Svg)))
         .child(check(k, "f-png".into(), "PNG", f.kinds.contains(&Kind::Png), |s| toggle(&mut s.filter.kinds, Kind::Png)));
-    let styles = row()
-        .gap(16.0)
+    let styles = wrap()
         .child(check(k, "f-stroke".into(), "Stroke", f.styles.contains(&Style::Stroke), |s| toggle(&mut s.filter.styles, Style::Stroke)))
         .child(check(k, "f-fill".into(), "Fill", f.styles.contains(&Style::Fill), |s| toggle(&mut s.filter.styles, Style::Fill)))
         .child(check(k, "f-mixed".into(), "Mixed", f.styles.contains(&Style::Mixed), |s| toggle(&mut s.filter.styles, Style::Mixed)));
@@ -130,39 +128,39 @@ fn filter_panel(s: &State, k: &Kit) -> El {
         .build(k)
         .key("f-size");
 
+    let section = |title: &str, content: El| col().w_full().gap(8.0).child(heading(k, title)).child(content);
     let mut body = col()
-        .gap(10.0)
+        .gap(16.0)
         .w_full()
-        .child(heading(k, "Type"))
-        .child(kinds)
-        .child(heading(k, "Style"))
-        .child(styles)
-        .child(heading(k, "Size"))
-        .child(sizes);
+        .child(section("Type", kinds))
+        .child(section("Style", styles))
+        .child(section("Size", sizes));
     if !s.sets.is_empty() {
         let sets = s.sets.iter().map(|x| {
             let id = x.id;
             check(k, format!("f-set-{id}"), &x.name, f.sets.contains(&id), move |s| toggle(&mut s.filter.sets, id))
         });
-        body = body.child(heading(k, "Sets")).child(col().gap(6.0).max_h(140.0).scroll(rune::ScrollSpec::default()).children(sets));
+        body = body.child(section("Sets", wrap().children(sets)));
     }
     if !s.tags.is_empty() {
         let tags = s.tags.iter().map(|x| {
             let id = x.id;
             check(k, format!("f-tag-{id}"), &x.name, f.tags.contains(&id), move |s| toggle(&mut s.filter.tags, id))
         });
-        body = body.child(heading(k, "Tags")).child(col().gap(6.0).max_h(140.0).scroll(rune::ScrollSpec::default()).children(tags));
+        body = body.child(section("Tags", wrap().children(tags)));
     }
-    let any = !actions::current_filter(s).is_empty();
-    body.child(
+    if actions::current_filter(s).is_empty() {
+        return body;
+    }
+    body.child(el().w_full().h(1.0).fill(k.c.border_weak)).child(
         row()
             .gap(8.0)
-            .justify_end()
+            .justify_between()
+            .center_y()
             .w_full()
             .child(
                 Button::new("Clear")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(f.active_count() == 0)
                     .on_press(|s: &mut State| {
                         s.filter = viyal_core::Filter::default();
                         actions::refresh_grid(s);
@@ -172,7 +170,6 @@ fn filter_panel(s: &State, k: &Kit) -> El {
             )
             .child(
                 Button::new("Save as Collection")
-                    .disabled(!any)
                     .on_press(|s: &mut State| {
                         s.filter_open = false;
                         let mut name = rune::TextEdit::new("");
@@ -183,4 +180,9 @@ fn filter_panel(s: &State, k: &Kit) -> El {
                     .key("f-save"),
             ),
     )
+}
+
+/// Checkboxes that flow onto as many lines as they need.
+fn wrap() -> El {
+    row().w_full().flex_wrap().gap(12.0)
 }

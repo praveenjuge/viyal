@@ -213,7 +213,7 @@ fn empty_trash(s: &State, k: &Kit, layer: &mut Vec<El>) {
 fn quick_look(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(t) = s.single().and_then(|id| s.index_of.get(&id)).map(|&i| &s.tiles[i]) else { return };
     let mut img = el().size(320.0, 320.0);
-    if let Some(px) = s.thumb(t) {
+    if let Some(px) = s.thumb(t, 320.0) {
         img = img.pixels_fit(&px, SurfaceFit::Fit);
         if t.mono {
             img = img.pixels_tint(k.c.text_base);

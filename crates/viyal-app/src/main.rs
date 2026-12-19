@@ -72,6 +72,10 @@ const SCENES: &[Scene] = &[
         *s = inline_state(fixtures::library(500));
         actions::press_tile(s, 3, rune::Mods::default());
     }),
+    ("zoomed", |s| {
+        *s = inline_state(fixtures::library(500));
+        s.zoom = state::ZOOM_MAX;
+    }),
     ("checker", |s| {
         *s = inline_state(fixtures::library(500));
         actions::press_tile(s, 3, rune::Mods::default());

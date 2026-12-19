@@ -34,7 +34,7 @@ fn tile(s: &State, k: &Kit, i: usize) -> El {
     let selected = s.selected.contains(&id);
     let side = s.zoom;
     let mut thumb = el().size(side, side);
-    if let Some(px) = s.thumb(t) {
+    if let Some(px) = s.thumb(t, side) {
         thumb = thumb.pixels_fit(&px, SurfaceFit::Fit);
         if t.mono {
             thumb = thumb.pixels_tint(k.c.text_base);

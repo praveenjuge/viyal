@@ -23,7 +23,9 @@ pub fn snap(f: impl Fn(&mut State) + 'static) -> impl Fn(&mut State, &mut rune::
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
-    let k = Kit::neutral(dark);
+    let mut k = Kit::neutral(dark);
+    // Popovers take the same soft edge as the grid card, not the kit's darker outline.
+    k.metrics.popover = Some(rune_kit::PopoverMetrics { border_color: Some(k.c.border_weak), ..rune_kit::PopoverMetrics::kit(&k) });
     let mut layer = Vec::new();
     let toolbar = toolbar::toolbar(s, &k, &mut layer);
     let main = grid::grid(s, &k);
