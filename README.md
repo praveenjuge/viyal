@@ -1,19 +1,27 @@
 # Viyal
 
-An open-source icon manager for macOS, built in Rust with [Rune](https://github.com/anomalyco/rune).
+A fast, open-source icon manager for macOS.
 
-Keep your SVG and PNG icons in one library. Browse, search and tag them, then drag them straight into Figma or your code.
+![Viyal showing the Vadivam icon set](assets/screenshot.png)
 
-> Viyal is in early development. Nothing is released yet.
+- Keep SVG and PNG icons in one library, sorted into sets, groups and tags
+- Find any icon in milliseconds, even in a library of 50,000
+- Copy as SVG or JSX, or drag straight into Figma, Finder or your editor
+- Install free icon sets from Iconify
+- Export at any size and colour
+
+## Install
+
+```sh
+brew install --cask praveenjuge/tap/viyal
+```
+
+Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). Needs macOS 15 or later.
 
 ## Build
-
-Viyal needs macOS 15 or later and a recent stable Rust.
 
 ```sh
 cargo run -p viyal-app
 ```
 
-## License
-
-MIT
+Built in Rust with [Rune](https://github.com/anomalyco/rune). MIT licensed.
