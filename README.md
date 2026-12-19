@@ -13,6 +13,7 @@ A fast, open-source icon manager for macOS.
 ## Install
 
 ```sh
+brew trust praveenjuge/tap
 brew install --cask praveenjuge/tap/viyal
 ```
 
