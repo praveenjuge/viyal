@@ -126,7 +126,6 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
         )
     });
     let sets = SidebarSection::new("Sets")
-        .count(s.sets.len())
         .collapsed(s.collapsed.contains("sets"))
         .on_toggle(|s: &mut State, tx: &mut Tx| {
             tx.instant();
@@ -178,7 +177,6 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
         )
     });
     let groups = SidebarSection::new("Groups")
-        .count(s.groups.len())
         .collapsed(s.collapsed.contains("groups"))
         .on_toggle(|s: &mut State, tx: &mut Tx| {
             tx.instant();
@@ -213,7 +211,6 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
         drop_target(el, key, move |s, ids| actions::add_tag_named(s, tag_name.clone(), ids), |_, _| {})
     });
     let tags = SidebarSection::new("Tags")
-        .count(s.tags.len())
         .collapsed(s.collapsed.contains("tags"))
         .on_toggle(|s: &mut State, tx: &mut Tx| {
             tx.instant();
@@ -243,7 +240,6 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
         })
     });
     let smart = SidebarSection::new("Smart Collections")
-        .count(s.smart.len())
         .collapsed(s.collapsed.contains("smart"))
         .on_toggle(|s: &mut State, tx: &mut Tx| {
             tx.instant();
@@ -260,9 +256,7 @@ pub fn sidebar(s: &State, k: &Kit) -> El {
             menu(press, tx, &[("empty", "Empty Trash…")], |s, _, _| s.modal = Some(crate::state::Modal::EmptyTrash));
         },
     );
-    let trash = SidebarSection::new("").rows([trash_row]);
-
-    Sidebar::new().section(library).section(sets).section(groups).section(tags).section(smart).section(trash).build(k).key("sidebar")
+    Sidebar::new().section(library).section(sets).section(groups).section(tags).section(smart).footer(trash_row).build(k).key("sidebar")
 }
 
 fn toggle(s: &mut State, section: &'static str) {
@@ -272,7 +266,8 @@ fn toggle(s: &mut State, section: &'static str) {
 }
 
 fn add_button(k: &Kit, label: &'static str, key: &'static str, f: fn(&mut State, &mut Tx)) -> El {
-    IconButton::new(&glyphs::PLUS).label(label).variant(IconButtonVariant::GhostMuted).on_press(f).build(k).key(key)
+    // Small enough that the plus lines up with the row counts below it.
+    IconButton::new(&glyphs::PLUS).label(label).variant(IconButtonVariant::GhostMuted).size_px(14.0, 20.0).on_press(f).build(k).key(key)
 }
 
 /// A dropped group row lands next to the row it was dropped on, under the same parent.
