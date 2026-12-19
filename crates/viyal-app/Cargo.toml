@@ -27,4 +27,4 @@ icon = "../../assets/AppIcon.icns"
 category = "public.app-category.graphics-design"
 copyright = "© 2026 Praveen Juge"
 min_macos = "15.0"
-formats = ["dmg", "app-zip"]
+formats = ["app-zip"]

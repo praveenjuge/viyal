@@ -95,11 +95,34 @@ jobs:
           rune bundle -p viyal-app --bin-path target/universal/viyal \
             --version "${{ steps.v.outputs.version }}" --build-version "${{ github.run_number }}" \
             -o dist $FLAGS
+          # The binary holds both architectures, so name the file for that.
+          mv dist/*.app.zip "dist/Viyal-${{ steps.v.outputs.version }}-universal.app.zip"
+          ls -la dist
+
+      # rune's DMG holds only the app, so build our own: the window in packaging/dmg, with an
+      # Applications link, around the signed and stapled app from the zip.
+      - name: DMG
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmgenv"
+          "$RUNNER_TEMP/dmgenv/bin/pip" install --quiet dmgbuild==2.0.0
+          mkdir -p "$RUNNER_TEMP/dmgsrc"
+          ditto -x -k dist/*.app.zip "$RUNNER_TEMP/dmgsrc"
+          DMG="dist/Viyal-${{ steps.v.outputs.version }}-universal.dmg"
+          "$RUNNER_TEMP/dmgenv/bin/dmgbuild" -s packaging/dmg/settings.py \
+            -D app="$RUNNER_TEMP/dmgsrc/Viyal.app" "Viyal" "$DMG"
+          if [ "${{ steps.cert.outputs.signed }}" = "true" ]; then
+            codesign --sign "$APPLE_SIGN_IDENTITY" --timestamp "$DMG"
+            if [ -f "$RUNNER_TEMP/notary.p8" ]; then
+              xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" \
+                --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait
+              xcrun stapler staple "$DMG"
+            fi
+          fi
           rm -f "$RUNNER_TEMP/notary.p8"
-          # The binary holds both architectures, so name the files for that.
-          V="${{ steps.v.outputs.version }}"
-          mv dist/*.dmg "dist/Viyal-$V-universal.dmg"
-          mv dist/*.app.zip "dist/Viyal-$V-universal.app.zip"
           ls -la dist
 
       - name: Update manifest
