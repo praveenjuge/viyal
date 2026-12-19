@@ -1,0 +1,21 @@
+---
+import Base from "../layouts/Base.astro";
+import { REPO_URL } from "../lib/links";
+---
+
+<Base title="Privacy" description="Viyal keeps your icons on your Mac and collects nothing.">
+  <article class="narrow prose">
+    <h1>Privacy</h1>
+    <p>Viyal keeps everything on your Mac. Your icons, sets, tags and notes live in a library folder you own, and nothing is sent anywhere.</p>
+    <h2>What Connects to the Internet</h2>
+    <ul>
+      <li>Browsing and adding free icon sets talks to the public Iconify API.</li>
+      <li>Viyal checks GitHub for new versions and downloads updates from there.</li>
+    </ul>
+    <p>Neither sends anything about you or your library. There are no accounts, analytics or crash reports in the app.</p>
+    <h2>This Website</h2>
+    <p>This site uses Cloudflare Web Analytics to count visits. It sets no cookies and doesn't track you across sites.</p>
+    <h2>Questions</h2>
+    <p>Viyal is open source, so you can read exactly what it does on <a href={REPO_URL}>GitHub</a>, or open an issue there.</p>
+  </article>
+</Base>

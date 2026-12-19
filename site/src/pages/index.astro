@@ -1,0 +1,220 @@
+---
+import Base from "../layouts/Base.astro";
+import { DMG_URL } from "../lib/links";
+
+const brew = "brew trust praveenjuge/tap\nbrew install --cask praveenjuge/tap/viyal";
+
+const features = [
+  {
+    title: "One Library",
+    body: "SVG and PNG icons side by side, sorted into sets, groups and tags.",
+    icon: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  },
+  {
+    title: "Instant Search",
+    body: "Results as you type, even in a library of 50,000 icons.",
+    icon: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  },
+  {
+    title: "Copy and Drag",
+    body: "Copy as SVG or JSX, or drag straight into Figma, Finder or your editor.",
+    icon: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  },
+  {
+    title: "Free Icon Sets",
+    body: "Add any of the free sets on Iconify in one click.",
+    icon: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9Z"/>',
+  },
+  {
+    title: "Export Anything",
+    body: "Any size, any colour, as SVG or PNG, one icon or a hundred.",
+    icon: '<path d="M12 3v12m0 0-4-4m4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  },
+  {
+    title: "Yours to Keep",
+    body: "Open source, MIT licensed, and everything stays on your Mac.",
+    icon: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z"/>',
+  },
+];
+---
+
+<Base>
+  <section class="hero narrow">
+    <img class="app-icon" src="/icon-512.png" alt="Viyal app icon" width="88" height="88" />
+    <h1>Every icon, one place</h1>
+    <p class="lede">A free, fast, open-source icon manager for Mac.</p>
+    <a class="button" href={DMG_URL}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14" /></svg>
+      Download for Mac
+    </a>
+  </section>
+
+  <section class="wrap shot">
+    <img src="/screenshot.webp" alt="Viyal showing the Vadivam icon set" width="2496" height="1656" loading="eager" />
+  </section>
+
+  <section class="wrap features">
+    {
+      features.map((f) => (
+        <div class="feature">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" set:html={f.icon} />
+          <h3>{f.title}</h3>
+          <p>{f.body}</p>
+        </div>
+      ))
+    }
+  </section>
+
+  <section class="wrap demo">
+    <h2>Search as You Type</h2>
+    <video src="/demo.mp4" poster="/demo-poster.jpg" autoplay muted loop playsinline width="1440" height="926" aria-label="Searching the Vadivam set for heart icons and zooming in"></video>
+  </section>
+
+  <section class="narrow brew-wrap">
+    <h2>Install with Homebrew</h2>
+    <div class="brew">
+      <pre><code>{brew}</code></pre>
+      <button type="button" data-copy={brew} aria-label="Copy the Homebrew commands">Copy</button>
+    </div>
+  </section>
+</Base>
+
+<script>
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    b.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(b.dataset.copy ?? "");
+      b.textContent = "Copied";
+      setTimeout(() => (b.textContent = "Copy"), 1600);
+    });
+  }
+</script>
+
+<style>
+  .hero {
+    position: relative;
+    text-align: center;
+    padding-top: 112px;
+    padding-bottom: 8px;
+  }
+  /* A faint scatter of Vadivam icons, gone near the middle and at the edges. */
+  .hero::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 0;
+    left: 50%;
+    width: 1440px;
+    height: 640px;
+    translate: -50% 0;
+    background: url("/hero-icons.svg") center top / 1440px 640px no-repeat;
+    opacity: 0.07;
+    mask-image: radial-gradient(ellipse 50% 50% at 50% 42%, transparent 38%, #000 62%, transparent 100%);
+    pointer-events: none;
+  }
+  .app-icon {
+    width: 88px;
+    height: 88px;
+    filter: drop-shadow(0 8px 14px rgb(0 0 0 / 0.14));
+  }
+  h1 {
+    font-size: clamp(30px, 4.6vw, 42px);
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    margin: 22px 0 10px;
+  }
+  .lede {
+    font-size: 17px;
+    color: var(--muted);
+    margin: 0 0 28px;
+  }
+  .brew-wrap {
+    margin-top: 120px;
+    text-align: center;
+  }
+  .brew-wrap h2 {
+    font-size: clamp(22px, 3vw, 28px);
+    font-weight: 600;
+    margin: 0 0 24px;
+  }
+  .brew {
+    position: relative;
+    margin: 0 auto;
+    max-width: 460px;
+    text-align: left;
+    background: var(--soft);
+    border-radius: var(--radius);
+  }
+  .brew pre {
+    margin: 0;
+    padding: 14px 18px;
+    font: 13.5px/1.7 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ink);
+    overflow-x: auto;
+  }
+  .brew button {
+    position: absolute;
+    top: 50%;
+    right: 10px;
+    translate: 0 -50%;
+    border: 0;
+    background: #fff;
+    color: var(--ink);
+    border-radius: 8px;
+    box-shadow: 0 0 0 1px var(--line);
+    font: 600 13px/1 inherit;
+    font-family: inherit;
+    padding: 8px 12px;
+    cursor: pointer;
+  }
+  .brew button:hover { background: #fafafa; }
+  .shot {
+    margin-top: 64px;
+  }
+  .shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .features {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 40px 32px;
+    margin-top: 96px;
+  }
+  .feature {
+    padding: 4px 8px;
+  }
+  .feature svg {
+    width: 20px;
+    height: 20px;
+    color: var(--navy);
+  }
+  .feature h3 {
+    margin: 12px 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .feature p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.5;
+    font-size: 14px;
+  }
+  .demo {
+    margin-top: 112px;
+    text-align: center;
+  }
+  .demo h2 {
+    font-size: clamp(22px, 3vw, 28px);
+    font-weight: 600;
+    margin: 0 0 24px;
+  }
+  .demo video {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px var(--line), 0 24px 48px -24px rgb(0 0 0 / 0.25);
+  }
+</style>
