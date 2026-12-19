@@ -1,6 +1,7 @@
 name: Release
 
 # Push a tag like v0.1.0 to build, sign, notarize and publish a universal macOS release.
+# praveenjuge/homebrew-tap picks up each release on its own within the hour.
 #
 # Secrets (signing steps are skipped when they're missing, so unsigned test builds still work):
 #   APPLE_CERT_P12_BASE64   Developer ID Application certificate, .p12, base64
@@ -10,7 +11,6 @@ name: Release
 #   APPLE_NOTARY_KEY_ID     That key's ID
 #   APPLE_NOTARY_ISSUER_ID  That key's issuer ID
 #   UPDATE_SIGNING_KEY      Ed25519 seed from `rune-update-sign keygen`, for latest.json
-#   TAP_TOKEN               Token that can push to praveenjuge/homebrew-tap
 
 on:
   push:
@@ -119,21 +119,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip $(ls dist/latest.json 2>/dev/null) --title "Viyal ${{ steps.v.outputs.version }}" --generate-notes
-
-      - name: Update Homebrew cask
-        env:
-          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
-        run: |
-          if [ -z "$TAP_TOKEN" ]; then echo "No tap token, skipping cask"; exit 0; fi
-          DMG="$(ls dist/*.dmg | head -1)"
-          SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/praveenjuge/homebrew-tap.git" tap
-          mkdir -p tap/Casks
-          sed -e "s/@VERSION@/${{ steps.v.outputs.version }}/" -e "s/@SHA256@/$SHA/" -e "s/@DMG@/$(basename "$DMG")/" \
-            packaging/homebrew/viyal.rb > tap/Casks/viyal.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/viyal.rb
-          git commit -m "Viyal ${{ steps.v.outputs.version }}"
-          git push
