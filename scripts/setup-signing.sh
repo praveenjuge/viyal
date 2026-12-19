@@ -26,9 +26,9 @@ chmod 700 "$WORK"
 ALL_PASS="$(uuidgen)"
 P12_PASS="$(uuidgen)"
 
-echo "Exporting signing identities (macOS may ask for your keychain password)…"
+echo "Exporting signing identities (macOS may ask for your keychain password)..."
 security export -k "$HOME/Library/Keychains/login.keychain-db" -t identities -f pkcs12 \
-  -P "$ALL_PASS" -o "$WORK/all.p12" >/dev/null
+  -P "$ALL_PASS" -o "$WORK/all.p12" >/dev/null 2>&1
 "$SSL" pkcs12 -in "$WORK/all.p12" -passin "pass:$ALL_PASS" -nodes -out "$WORK/all.pem" 2>/dev/null
 
 # Keep just the Developer ID certificate and the key that shares its localKeyID.
@@ -49,7 +49,7 @@ PY
 "$SSL" pkcs12 -export -in "$WORK/cert.pem" -inkey "$WORK/key.pem" -name "$IDENTITY" \
   -passout "pass:$P12_PASS" -out "$WORK/devid.p12" 2>/dev/null
 
-echo "Setting secrets on $REPO…"
+echo "Setting secrets on ${REPO}..."
 base64 -i "$WORK/devid.p12" | gh secret set APPLE_CERT_P12_BASE64 -R "$REPO"
 printf '%s' "$P12_PASS" | gh secret set APPLE_CERT_PASSWORD -R "$REPO"
 printf '%s' "$IDENTITY" | gh secret set APPLE_SIGN_IDENTITY -R "$REPO"
