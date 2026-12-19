@@ -7,7 +7,7 @@ cask "viyal" do
   desc "Icon library manager for designers and developers"
   homepage "https://github.com/praveenjuge/viyal"
 
-  depends_on macos: ">= :sequoia"
+  depends_on macos: :sequoia
 
   app "Viyal.app"
 
