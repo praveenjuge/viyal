@@ -5,8 +5,12 @@ use rune::{MenuItem, Tx};
 use crate::actions::{self, CopyAs};
 use crate::state::{State, ZOOM_MAX, ZOOM_MIN};
 
-fn item(title: &str, id: &str, menu: &str, keys: Option<&str>, action: fn(&mut State, &mut Tx)) -> MenuItem<State> {
-    let mut it = MenuItem::new(title, action).id(id).menu(menu);
+/// `menu: None` keeps the item in the app menu; naming "Viyal" would add a second top-level menu.
+fn item(title: &str, id: &str, menu: impl Into<Option<&'static str>>, keys: Option<&str>, action: fn(&mut State, &mut Tx)) -> MenuItem<State> {
+    let mut it = MenuItem::new(title, action).id(id);
+    if let Some(m) = menu.into() {
+        it = it.menu(m);
+    }
     if let Some(k) = keys
         && let Ok(sc) = k.parse()
     {
@@ -17,7 +21,7 @@ fn item(title: &str, id: &str, menu: &str, keys: Option<&str>, action: fn(&mut S
 
 pub fn items() -> Vec<MenuItem<State>> {
     vec![
-        item("Check for Updates…", "check-updates", "Viyal", None, |s, _| actions::check_updates(s)).after("orderFrontStandardAboutPanel:"),
+        item("Check for Updates…", "check-updates", None, None, |s, _| actions::check_updates(s)).after("orderFrontStandardAboutPanel:"),
         item("Import…", "import", "File", Some("cmd+o"), actions::choose_files),
         item("Browse Iconify…", "iconify", "File", Some("cmd+shift+o"), |s, _| actions::open_iconify(s)),
         item("Export…", "export", "File", Some("cmd+e"), |s, _| actions::open_export(s)),
