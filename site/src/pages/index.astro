@@ -73,7 +73,7 @@ const features = [
       features.map((f) => (
         <div class="feature">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" set:html={f.icon} />
-          <h3>{f.title}</h3>
+          <h2>{f.title}</h2>
           <p>{f.body}</p>
         </div>
       ))
@@ -219,7 +219,7 @@ const features = [
     height: 20px;
     color: var(--navy);
   }
-  .feature h3 {
+  .feature h2 {
     margin: 12px 0 4px;
     font-size: 15px;
     font-weight: 600;
