@@ -170,6 +170,20 @@ impl Icon {
     }
 }
 
+/// What a grid tile needs: enough to draw the thumbnail and label without another query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub id: IconId,
+    pub name: String,
+    pub hash: String,
+    pub kind: Kind,
+}
+
+/// The thumbnail for content `hash` in the library at `root`, without a query.
+pub fn thumb_path_for(root: &Path, hash: &str) -> PathBuf {
+    store::thumb_path(root, hash)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconSet {
     pub id: SetId,

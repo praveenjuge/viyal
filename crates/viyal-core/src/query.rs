@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params_from_iter};
 
 use crate::filter::{Filter, Scope};
 use crate::fuzzy::Vocab;
-use crate::{IconId, Library, Result, synonyms};
+use crate::{IconId, Kind, Library, Result, Tile, synonyms};
 
 /// The Recent list keeps this many icons.
 pub const RECENT_LIMIT: usize = 200;
@@ -14,6 +14,17 @@ impl Library {
     /// Icon ids for `scope` narrowed by `filter`, best matches first when searching, otherwise
     /// by name.
     pub fn query(&self, scope: Scope, filter: &Filter) -> Result<Vec<IconId>> {
+        self.query_rows(scope, filter, "i.id", |r| r.get(0))
+    }
+
+    /// Like [`Self::query`], with what a grid tile shows.
+    pub fn query_tiles(&self, scope: Scope, filter: &Filter) -> Result<Vec<Tile>> {
+        self.query_rows(scope, filter, "i.id, i.name, i.hash, i.kind", |r| {
+            Ok(Tile { id: r.get(0)?, name: r.get(1)?, hash: r.get(2)?, kind: Kind::parse(&r.get::<_, String>(3)?).unwrap_or(Kind::Svg) })
+        })
+    }
+
+    fn query_rows<T>(&self, scope: Scope, filter: &Filter, select: &str, map: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
         let merged;
         let filter = if let Scope::Smart(id) = scope {
             merged = self.smart_collection(id)?.filter.merged(filter);
@@ -30,7 +41,9 @@ impl Library {
                 args.push(Value::Integer(g));
             }
         }
-        sql.push_str("SELECT i.id FROM icons i ");
+        sql.push_str("SELECT ");
+        sql.push_str(select);
+        sql.push_str(" FROM icons i ");
         if let Some(expr) = &fts {
             match expr {
                 Some(expr) => {
@@ -77,7 +90,7 @@ impl Library {
             (_, false) => sql.push_str("ORDER BY i.name COLLATE NOCASE, i.id"),
         }
         let mut stmt = self.conn().prepare_cached(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

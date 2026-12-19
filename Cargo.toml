@@ -37,3 +37,10 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The SVG pipeline is hot in tests and scenes; keep it fast in debug builds.
+[profile.dev.package.viyal-svg]
+opt-level = 2
+
+[profile.dev.package.viyal-core]
+opt-level = 2
