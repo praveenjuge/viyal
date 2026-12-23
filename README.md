@@ -26,6 +26,7 @@ Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). 
 Install [Blood](https://blood-lang.org) and Xcode's command line tools, then:
 
 ```sh
+blood pkg fetch
 blood run viyal.main
 ```
 
