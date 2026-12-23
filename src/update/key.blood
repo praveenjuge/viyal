@@ -1,0 +1,4 @@
+/// The public half of the release signing key. `scripts/setup-update-key.sh` writes this file.
+namespace viyal.update
+
+pub const PUBLIC_KEY: str = "95de829f9e56e5c9c9570995f158ac7277daadedc2542b79bc70f5263417bf7d"

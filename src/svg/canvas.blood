@@ -1,0 +1,121 @@
+/// Pixel work on premultiplied RGBA layers: gradients, clips and masks.
+namespace viyal.svg
+
+enum GradShape {
+    Linear { x1: f64, y1: f64, x2: f64, y2: f64 }
+    Radial { cx: f64, cy: f64, r: f64, fx: f64, fy: f64 }
+}
+
+struct Gradient {
+    shape: GradShape
+    /// Device pixels to gradient space.
+    inverse: svg.Transform
+    spread: svg.SpreadMethod
+    /// 256 premultiplied colours along the gradient.
+    ramp: Vec<u32>
+}
+
+fn clamp01(v: f64) -> f64 { if !(v > 0.0) { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+
+fn mix(a: u8, b: u8, f: f64) -> u8 { (a.to_f64() + (b.to_f64() - a.to_f64()) * f + 0.5).to_u8() }
+
+/// Bakes stops into a lookup ramp, with `opacity` applied.
+fn bake_ramp(stops: [svg.GradStop], opacity: f64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(256)
+    let k: u64 = 0
+    for i in 0..256 {
+        let t = i.to_f64() / 255.0
+        while k < stops.len() && stops[k].offset <= t { k += 1 }
+        let color = if k == 0 { fade(stops[0]) }
+            else if k == stops.len() { fade(stops[k - 1]) }
+            else {
+                let a = fade(stops[k - 1])
+                let b = fade(stops[k])
+                let f = (t - stops[k - 1].offset) / (stops[k].offset - stops[k - 1].offset)
+                svg.rgba(mix(a.r, b.r, f), mix(a.g, b.g, f), mix(a.b, b.b, f), mix(a.a, b.a, f))
+            }
+        out.push(svg.pack_premul(color, opacity))
+    }
+    out
+}
+
+fn fade(s: svg.GradStop) -> svg.Rgba8 {
+    svg.rgba(s.color.r, s.color.g, s.color.b, (s.color.a.to_f64() * clamp01(s.opacity) + 0.5).to_u8())
+}
+
+/// Where `p` falls along the gradient, before the spread rule.
+fn grad_at(g: GradShape, p: svg.Pt) -> f64 {
+    match g {
+        .Linear { x1, y1, x2, y2 } => {
+            let dx = x2 - x1
+            let dy = y2 - y1
+            ((p.x - x1) * dx + (p.y - y1) * dy) / (dx * dx + dy * dy)
+        }
+        .Radial { cx, cy, r, fx, fy } => {
+            let px = p.x - fx
+            let py = p.y - fy
+            let dx = cx - fx
+            let dy = cy - fy
+            let a = dx * dx + dy * dy - r * r
+            let b = px * dx + py * dy
+            let disc = b * b - a * (px * px + py * py)
+            if disc < 0.0 { 1.0 } else { (b - std.f64.sqrt(disc)) / a }
+        }
+    }
+}
+
+fn spread(m: svg.SpreadMethod, t: f64) -> f64 {
+    match m {
+        .Pad => clamp01(t)
+        .Repeat => clamp01(t - std.f64.floor(t))
+        .Reflect => {
+            let u = t - 2.0 * std.f64.floor(t * 0.5)
+            clamp01(if u > 1.0 { 2.0 - u } else { u })
+        }
+    }
+}
+
+fn div255(x: u32) -> u32 { (x + 128 + ((x + 128) >> 8)) >> 8 }
+
+/// Every channel of a packed pixel times `m / 255`.
+fn scale_px(px: u32, m: u32) -> u32 {
+    if m == 255 { return px }
+    if m == 0 { return 0 }
+    div255((px & 255) * m) | (div255(((px >> 8) & 255) * m) << 8) | (div255(((px >> 16) & 255) * m) << 16) | (div255((px >> 24) * m) << 24)
+}
+
+fn load(c: svg.Canvas, at: u64) -> u32 { std.bytes.load_u32_le(c.pixels, at) }
+
+/// Replaces the coverage in `layer` with the gradient's colours.
+fn shade(mut layer: svg.Canvas, g: Gradient) {
+    let at: u64 = 0
+    for y in 0..layer.height {
+        for x in 0..layer.width {
+            let cover = layer.pixels[at + 3].to_u32()
+            if cover != 0 {
+                let p = g.inverse.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let t = spread(g.spread, grad_at(g.shape, p))
+                let px = scale_px(g.ramp[(t * 255.0 + 0.5).to_u64()], cover)
+                layer.pixels.put_u32_le(at, px)
+            }
+            at += 4
+        }
+    }
+}
+
+/// Multiplies `layer` by the alpha of `by`, or by its luminance when `luma` is set.
+fn multiply(mut layer: svg.Canvas, by: svg.Canvas, luma: bool) {
+    let at: u64 = 0
+    while at + 4 <= layer.pixels.len() {
+        let px = load(layer, at)
+        if px != 0 {
+            let m = load(by, at)
+            let k = if luma {
+                // Channels are premultiplied, so this already carries the mask's alpha.
+                (((m & 255) * 13933 + ((m >> 8) & 255) * 46871 + ((m >> 16) & 255) * 4732) + 32768) >> 16
+            } else { m >> 24 }
+            layer.pixels.put_u32_le(at, scale_px(px, k))
+        }
+        at += 4
+    }
+}

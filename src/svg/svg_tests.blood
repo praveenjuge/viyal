@@ -1,0 +1,166 @@
+namespace viyal.svg
+
+const LUCIDE_ARROW: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generator: an editor -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:sodipodi="http://sodipodi" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" sodipodi:docname="arrow.svg">
+  <metadata>junk</metadata>
+  <title>Arrow</title>
+  <g>
+    <path d="M5.000000 12.0000001h14.0000" />
+    <path d="m12 5 7 7-7 7" />
+  </g>
+  <g></g>
+</svg>"#
+
+test "sanitize strips scripts, handlers and external references" {
+    let evil: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="alert(1)">
+        <script>alert(1)</script>
+        <foreignObject><div>x</div></foreignObject>
+        <a href="javascript:alert(1)"><path d="M0 0h1"/></a>
+        <use href="https://evil.example/x.svg#a"/>
+        <use href="#ok"/>
+        <path id="ok" style="fill:url(https://evil.example/a)" d="M1 1h2"/>
+        <set attributeName="href" to="javascript:alert(1)"/>
+    </svg>"##
+    let out = sanitize(evil)?
+    for bad in ["script", "onload", "foreignObject", "javascript", "evil.example", "<set"] {
+        assert !out.contains(bad)
+    }
+    assert out.contains(r##"href="#ok""##)
+}
+
+test "style blocks lose imports and outside urls only" {
+    let out = sanitize("<svg><style>@import url(https://e.example/a.css);.a{fill:red}.b{fill:url(//e.example)}.c{fill:url(#g)}</style></svg>")?
+    assert !out.contains("e.example")
+    assert out.contains(".a{fill:red}")
+    assert out.contains("url(#g)")
+}
+
+test "entities from a DTD are refused" {
+    let xxe: str = r#"<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>"#
+    assert (try process(xxe)) is .Err(SvgError.Unsafe(_))
+    assert (try process("<svg>&x;</svg>")) is .Err(SvgError.Unsafe(_))
+}
+
+test "anything but an svg root is refused" {
+    assert (try process("<html></html>")) is .Err(SvgError.NotSvg)
+    for bad in ["not xml at all <", "<svg>", "<svg></g></svg>", "<svg/><svg/>", "<svg a=1/>", "<svg a=\"1\" a=\"2\"/>", ""] {
+        assert (try process(bad)) is .Err(_)
+    }
+    let huge: Vec<u8> = Vec.filled(MAX_ICON_BYTES + 1, ' ')
+    assert (try process(huge)) is .Err(SvgError.TooLarge(_))
+}
+
+test "attributes survive a round trip" {
+    let text: str = r#"<svg a="1 &lt; 2 &amp; &quot;3&quot;"><path d="M0 0"/>x &amp; y</svg>"#
+    assert sanitize(text)? == text
+    assert sanitize("<svg a='&#65;&#x42;'/>")? == r#"<svg a="AB"/>"#
+}
+
+test "optimize strips editor cruft and rounds" {
+    let p = process(LUCIDE_ARROW)?
+    let o = p.optimized
+    for gone in ["metadata", "title", "sodipodi", "<?xml", "<!--", "<g"] {
+        assert !o.contains(gone)
+    }
+    assert o.contains(r#"d="M5 12h14""#)
+    assert o.contains(r#"d="m12 5 7 7-7 7""#)
+    assert o.len() < LUCIDE_ARROW.len() / 2
+}
+
+test "facts read size and stroke style" {
+    let f = process(LUCIDE_ARROW)?.facts
+    assert f.view_box == [0.0, 0.0, 24.0, 24.0]
+    assert f.width == 24.0 && f.height == 24.0
+    assert f.style == Style.Stroke
+    assert f.colors.is_empty()
+}
+
+test "facts see fill and colours" {
+    let f = process(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#F00" d="M0 0h8v8H0z"/><circle cx="12" cy="12" r="3" fill="#ff0000"/><rect width="2" height="2" fill="#00f" stroke="#000"/></svg>"##)?.facts
+    assert f.style == Style.Mixed
+    assert std.text.join(f.colors, " ") == "#ff0000 #0000ff #000000"
+    let plain = process(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h8v8H0z"/></svg>"#)?
+    assert plain.facts.style == Style.Fill
+}
+
+test "a missing viewBox comes from width and height" {
+    let p = process(r#"<svg xmlns="http://www.w3.org/2000/svg" width="32px" height="16"><path d="M0 0h8v8H0z"/></svg>"#)?
+    assert p.facts.view_box == [0.0, 0.0, 32.0, 16.0]
+    assert p.optimized.contains(r#"viewBox="0 0 32 16""#)
+}
+
+test "rounding keeps numbers apart" {
+    assert round_numbers("M1.00001.5 2") == "M1 .5 2"
+    assert round_numbers("M 10.123456,-3.5 L 4 4") == "M10.123-3.5L4 4"
+    assert round_numbers("1e-7 2") == "0 2"
+    assert round_numbers("translate(1.00000, 2)") == "translate(1 2)"
+}
+
+test "optimized renders like the original" {
+    let samples: [str; 3] = [
+        LUCIDE_ARROW,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0,0)"><path fill="#1d4ed8" d="M12.0000004 2.12345678a9.87654321 9.87654321 0 1 0 0.0000001 0z"/></g></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="4" fill="url(#g)"/></svg>"##,
+    ]
+    for s in samples {
+        let original = rasterize(s, 128)?
+        let optimized = rasterize(process(s)?.optimized, 128)?
+        assert (mean_abs_diff(original, optimized) ?? 255.0) < 0.5
+    }
+}
+
+test "thumbnails are PNGs" {
+    let png = thumbnail_png(LUCIDE_ARROW, true, 128)?
+    assert looks_like_png(png)
+    assert png_size(png) == Option.Some((128u32, 128u32))
+    let small = thumbnail_png(png, false, 64)?
+    assert png_size(small) == Option.Some((64u32, 64u32))
+    assert png_size(thumbnail_png(small, false, 512)?) == Option.Some((64u32, 64u32))
+}
+
+test "names come from file names" {
+    assert name_from_filename("arrow-right.svg") == "arrow right"
+    assert name_from_filename("ArrowRight24.svg") == "arrow right 24"
+    assert name_from_filename("ic_home_filled.png") == "ic home filled"
+    assert name_from_filename(".svg") == "untitled"
+}
+
+test "recolor replaces paints but not none" {
+    let out = recolor(r##"<svg viewBox="0 0 1 1" fill="none" stroke="#000"><path style="stroke:red;opacity:.5" d="M0 0"/></svg>"##, "#ff00aa")
+    assert out.contains(r#"fill="none""#)
+    assert out.contains(r##"stroke="#ff00aa""##)
+    assert out.contains("stroke:#ff00aa;opacity:.5")
+    assert recolor(r#"<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>"#, "red").contains(r#"fill="red""#)
+}
+
+test "sniffing" {
+    assert looks_like_svg(LUCIDE_ARROW)
+    assert !looks_like_svg(b"\x89PNG\r\n\x1a\n")
+    assert looks_like_png(b"\x89PNG\r\n\x1a\nrest")
+}
+
+/// Mean absolute difference per channel (0 to 255) between two rasters of the same size, with
+/// colour weighted by alpha so invisible pixels don't count. `None` when the sizes differ.
+fn mean_abs_diff(a: Raster, b: Raster) -> Option<f64> {
+    if a.width != b.width || a.height != b.height || a.rgba.len() != b.rgba.len() { return .None }
+    let total: u64 = 0
+    let i: u64 = 0
+    while i + 4 <= a.rgba.len() {
+        let aa = a.rgba[i + 3].to_u64()
+        let ab = b.rgba[i + 3].to_u64()
+        for c in 0..3 { total += apart(a.rgba[i + c].to_u64() * aa / 255, b.rgba[i + c].to_u64() * ab / 255) }
+        total += apart(aa, ab)
+        i += 4
+    }
+    .Some(total.to_f64() / a.rgba.len().to_f64())
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Only sanitizes, keeping the document otherwise as written.
+fn sanitize(raw: str) -> str fails { SvgError } {
+    let root = parse(raw)?
+    sanitize_tree(mut root)?
+    write(root)
+}

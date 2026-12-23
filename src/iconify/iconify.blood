@@ -1,0 +1,270 @@
+/// A client for the public Iconify API (`api.iconify.design`): the list of icon sets, a set's
+/// icon names, and icon SVGs in batches, with a local cache so reinstalling doesn't refetch.
+namespace viyal.iconify
+
+pub const DEFAULT_BASE: str = "https://api.iconify.design"
+
+/// Icon names fetched per request, keeping URLs well under server limits.
+const BATCH: u64 = 120
+
+pub enum Error {
+    Http(str)
+    Json(str)
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Http(m) => "couldn't reach Iconify: $m"
+        .Json(m) => "unexpected reply from Iconify: $m"
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push(e.message()) }
+}
+
+/// One icon set in the browser.
+@derive(Eq)
+pub struct Collection {
+    pub prefix: str
+    pub name: str
+    pub total: u64
+    pub author: str
+    pub license: str
+    pub category: str
+    pub samples: Vec<str> = []
+}
+
+/// Every visible icon name of a set and the categories they're in.
+struct Listing {
+    names: Vec<str> = []
+    categories: Map<str, Vec<str>>
+}
+
+/// An icon's inner markup and box, as Iconify sends it.
+struct Body {
+    name: str
+    body: str
+    left: Option<f64>
+    top: Option<f64>
+    width: Option<f64>
+    height: Option<f64>
+}
+
+struct IconSetJson {
+    stamp: Option<u64> = .None
+    icons: Vec<Body> = []
+}
+
+@derive(Eq)
+pub struct Download {
+    pub prefix: str
+    /// Iconify's `lastModified` stamp, used as the set's version.
+    pub version: Option<str>
+    pub icons: Vec<viyal.core.SetIcon>
+}
+
+/// Where to fetch from, and the folder to cache in when there is one.
+pub struct Client {
+    pub base: str = DEFAULT_BASE
+    pub cache: Option<str> = .None
+}
+
+fn Client.get(c: Client, path: str) -> str needs { Web } fails { Error } {
+    let base = if c.base.ends_with("/") { c.base[..c.base.len() - 1].clone() } else { c.base.clone() }
+    Web.get("$base$path")?
+}
+
+fn read<T>(move r: std.Result<T, std.json.Bad>) -> T fails { Error } {
+    match move r {
+        .Ok(v) => v
+        .Err(e) => fail .Json(e.format())
+    }
+}
+
+/// Every visible icon set, sorted by name.
+pub fn Client.collections(c: Client) -> Vec<Collection> needs { Web, std.sys.Fs } fails { Error } {
+    let text = c.get("/collections")?
+    let list = read(try parse_collections(text))?
+    c.save("collections.json", text)
+    list
+}
+
+/// The last list `collections` fetched, for offline browsing.
+pub fn Client.cached_collections(c: Client) -> Option<Vec<Collection>> needs { std.sys.Fs } {
+    let dir = c.cache?
+    let text = (try std.sys.Fs.read_text("$dir/collections.json")).ok()?
+    (try parse_collections(text)).ok()
+}
+
+/// Downloads a whole set, calling `progress(done, total)` after each batch. A cached copy with
+/// the same `lastModified` is reused.
+pub fn Client.fetch_set(c: Client, prefix: str, progress: |u64, u64| -> ()) -> Download needs { Web, std.sys.Fs } fails { Error } {
+    let listing = read(try parse_listing(c.get("/collection?prefix=${encode(prefix)}")?))?
+    let total = listing.names.len()
+    let merged = IconSetJson {}
+    let at: u64 = 0
+    while at < total {
+        let to = std.num.min(at + BATCH, total)
+        let query: Vec<str> = []
+        for n in listing.names[at..to] { query.push(encode(n)) }
+        let part = read(try parse_icons(c.get("/${encode(prefix)}.json?icons=${std.text.join(query, ",")}")?))?
+        if at == 0 {
+            merged.stamp = part.stamp
+            if c.cached_set(prefix, part.stamp) is .Some(cached) {
+                progress(total, total)
+                return download_of(prefix, cached, listing.categories)
+            }
+        }
+        merged.icons.append_move(part.icons.clone())
+        progress(to, total)
+        at = to
+    }
+    merged.icons.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    if merged.stamp is .Some(stamp) { c.save("$prefix@$stamp.json", to_json(prefix, stamp, merged.icons)) }
+    download_of(prefix, merged, listing.categories)
+}
+
+fn Client.cached_set(c: Client, prefix: str, stamp: Option<u64>) -> Option<IconSetJson> needs { std.sys.Fs } {
+    let dir = c.cache?
+    let text = (try std.sys.Fs.read_text("$dir/$prefix@${stamp?}.json")).ok()?
+    (try parse_icons(text)).ok()
+}
+
+/// Caching is best effort: a full disk only means fetching again.
+fn Client.save(c: Client, name: str, text: str) needs { std.sys.Fs } {
+    let .Some(dir) = c.cache else { return }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let _ = try std.sys.Fs.write_atomic("$dir/$name", text)
+}
+
+fn cursor(text: str) -> std.json.Cursor from { text } {
+    let raw: [u8] = text
+    std.json.Cursor.new(raw)
+}
+
+fn parse_collections(text: str) -> Vec<Collection> fails { std.json.Bad } {
+    let out: Vec<Collection> = []
+    let all = cursor(text)
+    while all.next_field()? is .Some(f) {
+        let v = f.value
+        if v.bool_or("hidden", false)? { continue }
+        let c = Collection {
+            prefix: f.key_str()?, name: v.str_or("name", "")?, total: v.u64_or("total", 0)?
+            author: "", license: "", category: v.opt_str("category")? ?? ""
+        }
+        if v.get_field("author")? is .Some(a) { c.author = a.str_or("name", "")? }
+        if v.get_field("license")? is .Some(l) { c.license = l.str_or("title", "")? }
+        if v.get_field("samples")? is .Some(s) { c.samples = s.decode<Vec<str>>()? }
+        out.push(move c)
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.name.lower(), b.name.lower()) }
+    out
+}
+
+fn parse_listing(text: str) -> Listing fails { std.json.Bad } {
+    let out = Listing { categories: [] }
+    let c = cursor(text)
+    if c.get_field("uncategorized")? is .Some(v) { out.names = v.decode<Vec<str>>()? }
+    if c.get_field("categories")? is .Some(cats) {
+        while cats.next_field()? is .Some(f) {
+            let category = f.key_str()?
+            for name in f.value.decode<Vec<str>>()? {
+                let own = out.categories.get_cloned(name) ?? []
+                own.push(category.clone())
+                let _ = out.categories.put(name.clone(), move own)
+                out.names.push(name.clone())
+            }
+        }
+    }
+    out.names.sort()
+    out.names.dedup()
+    out
+}
+
+fn parse_icons(text: str) -> IconSetJson fails { std.json.Bad } {
+    let c = cursor(text)
+    let out = IconSetJson { stamp: c.opt_u64("lastModified")? }
+    // Defaults can differ from batch to batch, so each icon keeps its own.
+    let left = c.opt_f64("left")?
+    let top = c.opt_f64("top")?
+    let width = c.opt_f64("width")?
+    let height = c.opt_f64("height")?
+    if c.get_field("icons")? is .Some(icons) {
+        while icons.next_field()? is .Some(f) {
+            let v = f.value
+            out.icons.push(Body {
+                name: f.key_str()?, body: v.str_or("body", "")?
+                left: or_else(v.opt_f64("left")?, left), top: or_else(v.opt_f64("top")?, top)
+                width: or_else(v.opt_f64("width")?, width), height: or_else(v.opt_f64("height")?, height)
+            })
+        }
+    }
+    out
+}
+
+fn or_else(own: Option<f64>, all: Option<f64>) -> Option<f64> { if own is .None { all } else { own } }
+
+fn to_json(prefix: str, stamp: u64, icons: [Body]) -> str {
+    let out: str = "{\"prefix\":${std.json.encode(prefix)},\"lastModified\":$stamp,\"icons\":{"
+    let first = true
+    for i in icons {
+        if !first { out.push(",") }
+        first = false
+        out.push("${std.json.encode(i.name)}:{\"body\":${std.json.encode(i.body)}")
+        push_side(mut out, "left", i.left)
+        push_side(mut out, "top", i.top)
+        push_side(mut out, "width", i.width)
+        push_side(mut out, "height", i.height)
+        out.push("}")
+    }
+    out.push("}}")
+    out
+}
+
+fn push_side(mut out: str, key: str, v: Option<f64>) {
+    if v is .Some(n) { out.push(",\"$key\":${number(n)}") }
+}
+
+fn number(n: f64) -> str {
+    let out: str = ""
+    out.push_f64_trimmed(n, 6)
+    out
+}
+
+fn download_of(prefix: str, set: IconSetJson, categories: Map<str, Vec<str>>) -> Download {
+    let icons: Vec<viyal.core.SetIcon> = []
+    for i in set.icons {
+        icons.push(viyal.core.SetIcon {
+            name: i.name.clone(), svg: icon_svg(i.body, i.left ?? 0.0, i.top ?? 0.0, i.width ?? 16.0, i.height ?? 16.0)
+            categories: categories.get_cloned(i.name) ?? []
+        })
+    }
+    let version: Option<str> = .None
+    if set.stamp is .Some(s) { version = .Some("$s") }
+    Download { prefix: prefix.clone(), version, icons }
+}
+
+/// Wraps an Iconify icon body in a standalone `<svg>`.
+fn icon_svg(body: str, left: f64, top: f64, width: f64, height: f64) -> str {
+    let w = number(width)
+    let h = number(height)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$h\" viewBox=\"${number(left)} ${number(top)} $w $h\">$body</svg>"
+}
+
+/// Percent-encodes a path or query component.
+fn encode(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push(s[i..i + 1])
+        } else {
+            out.push("%")
+            let hex: str = ""
+            hex.push_hex_u64(b.to_u64(), 2)
+            out.push(hex.upper())
+        }
+    }
+    out
+}

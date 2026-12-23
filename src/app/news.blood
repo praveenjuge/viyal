@@ -1,0 +1,22 @@
+/// What the updater found, as the sidebar and notes show it.
+namespace viyal.app
+
+pub struct UpdateNews {
+    pub news: viyal.update.News
+    /// Someone asked, so say how it went even when nothing's new.
+    pub manual: bool
+}
+
+fn State.take_update(mut s: State, move n: UpdateNews) {
+    let asked = n.manual || s.update_check_pending
+    if n.manual { s.update_check_pending = false }
+    let line = match n.news {
+        .Latest => "Viyal $VERSION is the latest version"
+        .Ready(v) => { s.update = .Ready(v.clone()); "Viyal $v is ready. Restart to update." }
+        .MoveFirst(v) => "Viyal $v is out. Move Viyal to Applications to update."
+        .Failed(why) => { let installing = s.update is .Installing; if installing { s.update = .None }; if installing { "Couldn't update: $why" } else { "Couldn't check for updates: $why" } }
+        .Disabled => "This copy of Viyal can't update itself"
+        .Swapped => { s.effects.push(.Quit); return }
+    }
+    if asked && n.manual { s.note(line, .None, false) }
+}

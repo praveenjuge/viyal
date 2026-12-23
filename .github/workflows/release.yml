@@ -19,43 +19,24 @@ on:
 permissions:
   contents: write
 
-env:
-  RUNE_REV: 92819f25cdc4095386f09e4dc01f67701f904b90
-
 jobs:
   release:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
+      - run: scripts/install-blood.sh
 
       - name: Version
         id: v
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          # The app compares its own version with the feed's, so the two have to agree.
+          VERSION="$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' src/app/state.blood)"
+          if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then echo "src/app/state.blood says $VERSION, but the tag is $GITHUB_REF_NAME" >&2; exit 1; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Test
-        run: cargo test --workspace
-
-      - name: Build universal binary
-        run: |
-          cargo build --release -p viyal-app --target aarch64-apple-darwin
-          cargo build --release -p viyal-app --target x86_64-apple-darwin
-          mkdir -p target/universal
-          lipo -create -output target/universal/viyal \
-            target/aarch64-apple-darwin/release/viyal \
-            target/x86_64-apple-darwin/release/viyal
-          lipo -info target/universal/viyal
-
-      - name: Install rune tools
-        run: |
-          cargo install --locked --git https://github.com/anomalyco/rune --rev "$RUNE_REV" rune-cli
-          cargo install --locked --git https://github.com/anomalyco/rune --rev "$RUNE_REV" rune-update \
-            --features manifest-sign --bin rune-update-sign
+        run: blood test
 
       - name: Import signing certificate
         id: cert
@@ -83,24 +64,16 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
         run: |
-          FLAGS=""
-          if [ "${{ steps.cert.outputs.signed }}" = "true" ]; then
-            FLAGS="--sign"
-            if [ -n "$NOTARY_KEY" ]; then
-              echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
-              export APPLE_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
-              FLAGS="$FLAGS --notarize"
-            fi
+          if [ "${{ steps.cert.outputs.signed }}" != "true" ]; then
+            unset APPLE_SIGN_IDENTITY
+          elif [ -n "$NOTARY_KEY" ]; then
+            echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            export APPLE_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
           fi
-          rune bundle -p viyal-app --bin-path target/universal/viyal \
-            --version "${{ steps.v.outputs.version }}" --build-version "${{ github.run_number }}" \
-            -o dist $FLAGS
-          # The binary holds both architectures, so name the file for that.
-          mv dist/*.app.zip "dist/Viyal-${{ steps.v.outputs.version }}-universal.app.zip"
+          scripts/bundle.sh "${{ github.run_number }}"
           ls -la dist
 
-      # rune's DMG holds only the app, so build our own: the window in packaging/dmg, with an
-      # Applications link, around the signed and stapled app from the zip.
+      # The window in packaging/dmg, with an Applications link, around the signed and stapled app.
       - name: DMG
         env:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
@@ -109,11 +82,9 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dmgenv"
           "$RUNNER_TEMP/dmgenv/bin/pip" install --quiet dmgbuild==2.0.0
-          mkdir -p "$RUNNER_TEMP/dmgsrc"
-          ditto -x -k dist/*.app.zip "$RUNNER_TEMP/dmgsrc"
           DMG="dist/Viyal-${{ steps.v.outputs.version }}-universal.dmg"
           "$RUNNER_TEMP/dmgenv/bin/dmgbuild" -s packaging/dmg/settings.py \
-            -D app="$RUNNER_TEMP/dmgsrc/Viyal.app" "Viyal" "$DMG"
+            -D app=dist/Viyal.app "Viyal" "$DMG"
           if [ "${{ steps.cert.outputs.signed }}" = "true" ]; then
             codesign --sign "$APPLE_SIGN_IDENTITY" --timestamp "$DMG"
             if [ -f "$RUNNER_TEMP/notary.p8" ]; then
@@ -132,18 +103,16 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           if [ -z "$UPDATE_SIGNING_KEY" ]; then
-            # The app checks updates against the public key in update-key.txt; without the secret
+            # The app checks updates against the public key in src/update/key.blood; without the secret
             # half there's nothing to sign with, so a build that expects updates must not ship.
-            if [ -s crates/viyal-app/src/update-key.txt ]; then echo "UPDATE_SIGNING_KEY is missing" >&2; exit 1; fi
+            if grep -q 'PUBLIC_KEY: str = "[0-9a-f]' src/update/key.blood; then echo "UPDATE_SIGNING_KEY is missing" >&2; exit 1; fi
             echo "No update key, skipping latest.json"; exit 0
           fi
           ZIP="$(ls dist/*.zip | head -1)"
           BASE="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}"
-          rune-update-sign manifest --app viyal --artifact desktop --channel stable \
-            --version "${{ steps.v.outputs.version }}" --sequence "${{ github.run_number }}" \
-            --target "darwin-aarch64=$ZIP@$BASE/$(basename "$ZIP")" \
-            --target "darwin-x86_64=$ZIP@$BASE/$(basename "$ZIP")" \
-            --key-env UPDATE_SIGNING_KEY -o dist/latest.json
+          blood build viyal.sign.main -o "$RUNNER_TEMP/viyal-sign"
+          "$RUNNER_TEMP/viyal-sign" manifest "${{ steps.v.outputs.version }}" "${{ github.run_number }}" \
+            "$ZIP" "$BASE/$(basename "$ZIP")" dist/latest.json
 
       - name: Publish release
         env:

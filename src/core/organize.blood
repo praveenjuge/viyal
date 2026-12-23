@@ -1,0 +1,303 @@
+/// Sets, groups, tags, smart collections and per-icon edits.
+namespace viyal.core
+
+// ----- Sets -----
+
+pub fn Library.sets(mut lib: Library) -> Vec<IconSet> needs { Sqlite } fails { Error } {
+    let sql: str = "SELECT s.id, s.name, s.source, s.iconify_prefix, s.version, (SELECT COUNT(*) FROM icons i WHERE i.set_id = s.id AND i.deleted_at IS NULL) FROM sets s ORDER BY s.sort, s.name COLLATE NOCASE"
+    lib.db.all(sql, []) { r =>
+        IconSet { id: r.int(0), name: r.text(1), source: r.text(2), prefix: r.opt_text(3), version: r.opt_text(4), count: r.int(5) }
+    }?
+}
+
+pub fn Library.create_set(mut lib: Library, name: str) -> i64 needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("INSERT INTO sets (name) VALUES (?1)", [.Text(name.trim().clone())])?
+    lib.db.last_id()
+}
+
+fn Library.set_by_name_or_create(mut lib: Library, name: str, mut created: Vec<i64>) -> i64 needs { Sqlite } fails { Error } {
+    let found = lib.db.one("SELECT id FROM sets WHERE name = ?1 COLLATE NOCASE AND source = 'local'", [.Text(name.clone())]) { r => r.int(0) }?
+    if found is .Some(id) { return id }
+    let id = lib.create_set(name)?
+    created.push(id)
+    id
+}
+
+/// The set installed from Iconify with `prefix`, creating it if needed.
+pub fn Library.iconify_set(mut lib: Library, prefix: str, name: str, version: Option<str>) -> i64 needs { Sqlite } fails { Error } {
+    let found = lib.db.one("SELECT id FROM sets WHERE iconify_prefix = ?1", [.Text(prefix.clone())]) { r => r.int(0) }?
+    if found is .Some(id) {
+        let _ = lib.db.run("UPDATE sets SET version = ?2 WHERE id = ?1", [.Int(id), maybe_text(version)])?
+        return id
+    }
+    let _ = lib.db.run(
+        "INSERT INTO sets (name, source, iconify_prefix, version) VALUES (?1, 'iconify', ?2, ?3)",
+        [.Text(name.clone()), .Text(prefix.clone()), maybe_text(version)],
+    )?
+    lib.db.last_id()
+}
+
+pub fn Library.rename_set(mut lib: Library, id: i64, name: str) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("UPDATE sets SET name = ?2 WHERE id = ?1", [.Int(id), .Text(name.trim().clone())])?
+}
+
+/// Deletes a set and moves its icons to the trash.
+pub fn Library.delete_set(mut lib: Library, id: i64) -> Vec<i64> needs { Sqlite, std.sys.Clock } fails { Error } {
+    let ids = lib.query(.Set(id), Filter {})?
+    let _ = lib.trash(ids)?
+    let _ = lib.db.run("DELETE FROM sets WHERE id = ?1", [.Int(id)])?
+    ids
+}
+
+// ----- Groups -----
+
+pub fn Library.groups(mut lib: Library) -> Vec<Group> needs { Sqlite } fails { Error } {
+    let sql: str = "SELECT g.id, g.parent_id, g.name, g.sort, (SELECT COUNT(*) FROM group_icons gi JOIN icons i ON i.id = gi.icon_id WHERE gi.group_id = g.id AND i.deleted_at IS NULL) FROM groups g ORDER BY g.sort, g.name COLLATE NOCASE"
+    lib.db.all(sql, []) { r => Group { id: r.int(0), parent: r.opt_int(1), name: r.text(2), sort: r.int(3), count: r.int(4) } }?
+}
+
+pub fn Library.create_group(mut lib: Library, parent: Option<i64>, name: str) -> i64 needs { Sqlite } fails { Error } {
+    let next = lib.db.one("SELECT IFNULL(MAX(sort), -1) + 1 FROM groups WHERE parent_id IS ?1", [maybe(parent)]) { r => r.int(0) }?
+    let _ = lib.db.run(
+        "INSERT INTO groups (parent_id, name, sort) VALUES (?1, ?2, ?3)",
+        [maybe(parent), .Text(name.trim().clone()), .Int(next ?? 0)],
+    )?
+    lib.db.last_id()
+}
+
+fn Library.group_by_name_or_create(mut lib: Library, parent: Option<i64>, name: str) -> i64 needs { Sqlite } fails { Error } {
+    let found = lib.db.one(
+        "SELECT id FROM groups WHERE parent_id IS ?1 AND name = ?2 COLLATE NOCASE", [maybe(parent), .Text(name.clone())],
+    ) { r => r.int(0) }?
+    if found is .Some(id) { return id }
+    lib.create_group(parent, name)?
+}
+
+pub fn Library.rename_group(mut lib: Library, id: i64, name: str) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("UPDATE groups SET name = ?2 WHERE id = ?1", [.Int(id), .Text(name.trim().clone())])?
+}
+
+/// Deletes a group and its subgroups. Icons stay in the library.
+pub fn Library.delete_group(mut lib: Library, id: i64) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("DELETE FROM groups WHERE id = ?1", [.Int(id)])?
+}
+
+/// Moves `id` under `parent` at `index` among its new siblings. Refuses to move a group into
+/// its own subtree.
+pub fn Library.move_group(mut lib: Library, id: i64, parent: Option<i64>, index: u64) needs { Sqlite } fails { Error } {
+    let cursor = parent
+    while cursor is .Some(c) {
+        if c == id { fail .Unsupported("a group can't go inside itself") }
+        let up = lib.db.one("SELECT parent_id FROM groups WHERE id = ?1", [.Int(c)]) { r => r.int(0) }?
+        // Ids start at 1, so 0 is a top-level group.
+        cursor = if (up ?? 0) == 0 { .None } else { up }
+    }
+    let siblings = lib.db.all(
+        "SELECT id FROM groups WHERE parent_id IS ?1 AND id != ?2 ORDER BY sort, name COLLATE NOCASE", [maybe(parent), .Int(id)],
+    ) { r => r.int(0) }?
+    let _ = try siblings.insert(std.num.min(index, siblings.len()), id)
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    let _ = lib.db.run("UPDATE groups SET parent_id = ?2 WHERE id = ?1", [.Int(id), maybe(parent)])?
+    let sort: i64 = 0
+    for g in siblings {
+        let _ = lib.db.run("UPDATE groups SET sort = ?2 WHERE id = ?1", [.Int(g), .Int(sort)])?
+        sort += 1
+    }
+    lib.db.commit()?
+}
+
+/// Runs `sql` for each id as `?2`, with `first` as `?1`; returns the ids it changed something for.
+fn Library.each(mut lib: Library, sql: str, first: i64, ids: [i64], reindex: bool) -> Vec<i64> needs { Sqlite } fails { Error } {
+    let hit: Vec<i64> = []
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    for id in ids {
+        if lib.db.run(sql, [.Int(first), .Int(id)])? > 0 { hit.push(id) }
+    }
+    if reindex { lib.reindex(hit)? }
+    lib.db.commit()?
+    hit
+}
+
+/// Adds icons to a group; returns those that weren't in it already.
+pub fn Library.add_to_group(mut lib: Library, group: i64, ids: [i64]) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.each("INSERT OR IGNORE INTO group_icons (group_id, icon_id) VALUES (?1, ?2)", group, ids, false)?
+}
+
+/// Removes icons from a group; returns those that were in it.
+pub fn Library.remove_from_group(mut lib: Library, group: i64, ids: [i64]) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.each("DELETE FROM group_icons WHERE group_id = ?1 AND icon_id = ?2", group, ids, false)?
+}
+
+// ----- Tags -----
+
+pub fn Library.tags(mut lib: Library) -> Vec<Tag> needs { Sqlite } fails { Error } {
+    let sql: str = "SELECT t.id, t.name, (SELECT COUNT(*) FROM icon_tags it JOIN icons i ON i.id = it.icon_id WHERE it.tag_id = t.id AND i.deleted_at IS NULL) FROM tags t ORDER BY t.sort, t.name COLLATE NOCASE"
+    lib.db.all(sql, []) { r => Tag { id: r.int(0), name: r.text(1), count: r.int(2) } }?
+}
+
+/// The tag called `name`, created if needed.
+pub fn Library.tag_id(mut lib: Library, name: str) -> i64 needs { Sqlite } fails { Error } {
+    let clean = name.trim().clone()
+    if clean.is_empty() { fail .Unsupported("tags need a name") }
+    let _ = lib.db.run("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [.Text(clean.clone())])?
+    let id = lib.db.one("SELECT id FROM tags WHERE name = ?1", [.Text(clean.clone())]) { r => r.int(0) }?
+    if id is .None { fail .NotFound }
+    id ?? 0
+}
+
+pub fn Library.rename_tag(mut lib: Library, id: i64, name: str) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("UPDATE tags SET name = ?2 WHERE id = ?1", [.Int(id), .Text(name.trim().clone())])?
+    let ids = lib.tagged(id)?
+    lib.reindex(ids)?
+    lib.vocab = .None
+}
+
+pub fn Library.delete_tag(mut lib: Library, id: i64) needs { Sqlite } fails { Error } {
+    let ids = lib.tagged(id)?
+    let _ = lib.db.run("DELETE FROM tags WHERE id = ?1", [.Int(id)])?
+    lib.reindex(ids)?
+    lib.vocab = .None
+}
+
+fn Library.tagged(mut lib: Library, tag: i64) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.db.all("SELECT icon_id FROM icon_tags WHERE tag_id = ?1", [.Int(tag)]) { r => r.int(0) }?
+}
+
+/// Tags icons; returns those that didn't have the tag yet.
+pub fn Library.add_tag(mut lib: Library, tag: i64, ids: [i64]) -> Vec<i64> needs { Sqlite } fails { Error } {
+    let added = lib.each("INSERT OR IGNORE INTO icon_tags (tag_id, icon_id) VALUES (?1, ?2)", tag, ids, true)?
+    lib.vocab = .None
+    added
+}
+
+/// Untags icons; returns those that had the tag.
+pub fn Library.remove_tag(mut lib: Library, tag: i64, ids: [i64]) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.each("DELETE FROM icon_tags WHERE tag_id = ?1 AND icon_id = ?2", tag, ids, true)?
+}
+
+// ----- Smart collections -----
+
+fn smart_of(r: Row) -> Smart { Smart { id: r.int(0), name: r.text(1), filter: Filter.from_json(r.text(2)) } }
+
+pub fn Library.smart_collections(mut lib: Library) -> Vec<Smart> needs { Sqlite } fails { Error } {
+    lib.db.all("SELECT id, name, query FROM smart_collections ORDER BY sort, name COLLATE NOCASE", [], smart_of)?
+}
+
+pub fn Library.smart_collection(mut lib: Library, id: i64) -> Smart needs { Sqlite } fails { Error } {
+    match lib.db.one("SELECT id, name, query FROM smart_collections WHERE id = ?1", [.Int(id)], smart_of)? {
+        .Some(s) => s.clone()
+        .None => fail .NotFound
+    }
+}
+
+pub fn Library.create_smart(mut lib: Library, name: str, filter: Filter) -> i64 needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("INSERT INTO smart_collections (name, query) VALUES (?1, ?2)", [.Text(name.trim().clone()), .Text(filter.to_json())])?
+    lib.db.last_id()
+}
+
+pub fn Library.update_smart(mut lib: Library, id: i64, name: str, filter: Filter) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run(
+        "UPDATE smart_collections SET name = ?2, query = ?3 WHERE id = ?1",
+        [.Int(id), .Text(name.trim().clone()), .Text(filter.to_json())],
+    )?
+}
+
+pub fn Library.delete_smart(mut lib: Library, id: i64) needs { Sqlite } fails { Error } {
+    let _ = lib.db.run("DELETE FROM smart_collections WHERE id = ?1", [.Int(id)])?
+}
+
+// ----- Icon edits -----
+
+/// Renames an icon, returning its old name. A blank name changes nothing.
+pub fn Library.rename_icon(mut lib: Library, id: i64, name: str) -> str needs { Sqlite } fails { Error } {
+    let prev = lib.icon(id)?.name.clone()
+    let clean = name.trim().clone()
+    if !clean.is_empty() && clean != prev {
+        let _ = lib.db.run("UPDATE icons SET name = ?2 WHERE id = ?1", [.Int(id), .Text(clean.clone())])?
+        lib.reindex([id])?
+        lib.vocab = .None
+    }
+    prev
+}
+
+/// Replaces an icon's notes, returning the old ones.
+pub fn Library.set_notes(mut lib: Library, id: i64, notes: str) -> str needs { Sqlite } fails { Error } {
+    let prev = lib.icon(id)?.notes.clone()
+    let _ = lib.db.run("UPDATE icons SET notes = ?2 WHERE id = ?1", [.Int(id), .Text(notes.clone())])?
+    prev
+}
+
+/// Puts each icon in the set it names. Icons whose content is already in that set stay where
+/// they are. Returns each moved icon with the set it came from.
+pub fn Library.restore_sets(mut lib: Library, moves: [Move]) -> Vec<Move> needs { Sqlite } fails { Error } {
+    let back: Vec<Move> = []
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    for m in moves {
+        let prev = lib.icon(m.icon)?.set_id
+        if prev == m.set { continue }
+        if lib.db.run("UPDATE OR IGNORE icons SET set_id = ?2 WHERE id = ?1", [.Int(m.icon), maybe(m.set)])? > 0 {
+            back.push(Move { icon: m.icon, set: prev })
+        }
+    }
+    lib.db.commit()?
+    back
+}
+
+/// Moves icons to the trash. They leave every view (and so every group and tag list) until
+/// restored. Returns the ids that were trashed.
+pub fn Library.trash(mut lib: Library, ids: [i64]) -> Vec<i64> needs { Sqlite, std.sys.Clock } fails { Error } {
+    lib.vocab = .None
+    lib.each("UPDATE icons SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL", now_ms(), ids, false)?
+}
+
+pub fn Library.restore(mut lib: Library, ids: [i64]) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.vocab = .None
+    lib.each("UPDATE OR IGNORE icons SET deleted_at = NULLIF(?1, 0) WHERE id = ?2 AND deleted_at IS NOT NULL", 0, ids, false)?
+}
+
+/// Permanently deletes trashed icons, and their files when no other icon uses them.
+pub fn Library.empty_trash(mut lib: Library) -> u64 needs { Sqlite, std.sys.Fs } fails { Error } {
+    let doomed = lib.query(.Trash, Filter {})?
+    let icons = lib.icons(doomed)?
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    for id in doomed {
+        let _ = lib.db.run("DELETE FROM icons_fts WHERE rowid = ?1", [.Int(id)])?
+        let _ = lib.db.run("DELETE FROM icons WHERE id = ?1", [.Int(id)])?
+    }
+    lib.db.commit()?
+    for icon in icons {
+        let used = lib.db.one("SELECT 1 FROM icons WHERE hash = ?1 LIMIT 1", [.Text(icon.hash.clone())]) { r => r.int(0) }?
+        if used is .None {
+            for p in [lib.original_path(icon), optimized_file(lib.root, icon.hash), lib.thumb_path(icon)] { let _ = try std.sys.Fs.remove(p) }
+        }
+    }
+    doomed.len()
+}
+
+/// Rewrites the search row for each icon from its name, tags and synonyms.
+fn Library.reindex(mut lib: Library, ids: [i64]) needs { Sqlite } fails { Error } {
+    for id in ids {
+        let .Some(name) = lib.db.one("SELECT name FROM icons WHERE id = ?1", [.Int(id)]) { r => r.text(0) }? else { continue }
+        let tags = std.text.join(lib.icon_tags(id)?, " ")
+        let syns = synonyms_for(mut lib.db, name)?
+        let _ = lib.db.run("DELETE FROM icons_fts WHERE rowid = ?1", [.Int(id)])?
+        let _ = lib.db.run(
+            "INSERT INTO icons_fts (rowid, name, tags, synonyms) VALUES (?1, ?2, ?3, ?4)",
+            [.Int(id), .Text(name.clone()), .Text(tags.clone()), .Text(syns.clone())],
+        )?
+    }
+}
+
+/// Adds synonym pairs, such as an Iconify set's categories.
+pub fn Library.add_synonyms(mut lib: Library, pairs: [(str, str)]) needs { Sqlite } fails { Error } {
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    for (term, syn) in pairs {
+        let _ = lib.db.run("INSERT OR IGNORE INTO synonyms (term, synonym) VALUES (?1, ?2)", [.Text(term.lower()), .Text(syn.lower())])?
+    }
+    lib.db.commit()?
+}

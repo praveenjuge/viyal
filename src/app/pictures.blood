@@ -1,0 +1,160 @@
+/// Pictures the window uploads. The host keeps only so many images, so a whole row of the grid
+/// is painted into one strip instead of one image a tile.
+namespace viyal.app
+
+/// Everything is painted at Retina scale.
+pub const SCALE: u32 = 2
+/// Strips kept uploaded, beyond which the ones off screen go first.
+pub const PICTURES_KEPT: u64 = 96
+
+@derive(Eq)
+pub struct Cell {
+    pub hash: str
+    pub kind: viyal.core.Kind
+    /// Painted in the ink colour instead of its own.
+    pub mono: bool
+}
+
+/// A row of icons to paint side by side.
+@derive(Eq)
+pub struct Picture {
+    pub key: str
+    /// A second name for a grid row, the same at any zoom, so a row being repainted can show its last picture.
+    pub alias: str = ""
+    pub root: str
+    pub cells: Vec<Cell>
+    /// Pixels: the icon's box, and the step from one icon to the next.
+    pub side: u32
+    pub pitch: u32
+    /// `0xRRGGBB`.
+    pub ink: u32
+}
+
+@derive(Eq)
+pub struct Painted {
+    pub key: str
+    pub alias: str = ""
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+fn cell(t: viyal.core.Tile) -> Cell { Cell { hash: t.hash.clone(), kind: t.kind, mono: t.mono } }
+
+/// Names the icons in grid row `row`, whatever their size.
+pub fn State.cells_key(s: State, row: u64) -> str {
+    let g = s.grid()
+    let h: u64 = std.hash.FNV_BASIS
+    let from = row * g.cols
+    for i in from..std.num.min(from + g.cols, s.tiles.len()) {
+        let raw: [u8] = s.tiles[i].hash
+        h = std.hash.fnv1a_from(h, raw)
+        h = std.hash.fnv1a_from(h, if s.tiles[i].mono { "m" } else { "c" })
+    }
+    "cells-$h-${s.dark}"
+}
+
+/// The key of grid row `row`: it changes whenever the row would look different.
+pub fn State.strip_key(s: State, row: u64) -> str { "row-${s.cells_key(row)}-${s.zoom.to_u32()}-${s.grid().cell_w.to_u32()}" }
+
+/// The best picture there is of grid row `row`.
+pub fn State.strip_image(s: State, row: u64) -> Option<ui.ImageId> {
+    match s.images.get_cloned(s.strip_key(row)) {
+        .Some(id) => .Some(id)
+        .None => s.images.get_cloned(s.cells_key(row))
+    }
+}
+
+/// The grid row painted as one strip.
+pub fn State.strip(s: State, row: u64) -> Picture {
+    let g = s.grid()
+    let from = row * g.cols
+    let cells: Vec<Cell> = []
+    for i in from..std.num.min(from + g.cols, s.tiles.len()) { cells.push(cell(s.tiles[i])) }
+    Picture {
+        key: s.strip_key(row), alias: s.cells_key(row), root: s.root.clone(), cells
+        side: s.zoom.to_u32() * SCALE, pitch: (g.cell_w + GRID_GAP).to_u32() * SCALE, ink: palette(s.dark).ink
+    }
+}
+
+pub const PREVIEW_SIDE: f32 = 120.0
+pub const LOOK_SIDE: f32 = 320.0
+
+/// The ink a preview paints one-colour icons in, on its own background.
+fn State.preview_ink(s: State) -> u32 {
+    match s.preview_bg {
+        .Light => 0x000000
+        .Dark => 0xffffff
+        .Checker => palette(s.dark).ink
+    }
+}
+
+fn single_key(kind: str, t: viyal.core.Tile, ink: u32) -> str { "$kind-${t.hash}-${if t.mono { ink } else { 0u32 }}" }
+
+pub fn State.preview_key(s: State, t: viyal.core.Tile) -> str { single_key("preview", t, s.preview_ink()) }
+pub fn State.look_key(s: State, t: viyal.core.Tile) -> str { single_key("look", t, palette(s.dark).ink) }
+
+fn State.single_picture(s: State, key: str, t: viyal.core.Tile, side: f32, ink: u32) -> Picture {
+    let px = side.to_u32() * SCALE
+    Picture { key: key.clone(), root: s.root.clone(), cells: [cell(t)], side: px, pitch: px, ink }
+}
+
+/// Every library picture the window shows now, most wanted first, then the rows about to scroll in.
+pub fn State.wanted(s: State) -> Vec<Picture> {
+    let out: Vec<Picture> = []
+    if s.root.is_empty() || s.tiles.is_empty() { return out }
+    if s.single() is .Some(id) && s.tile_of(id) is .Some(t) {
+        if s.modal is .Some(.QuickLook) { out.push(s.single_picture(s.look_key(t), t, LOOK_SIDE, palette(s.dark).ink)) }
+        if s.inspector_open { out.push(s.single_picture(s.preview_key(t), t, PREVIEW_SIDE, s.preview_ink())) }
+    }
+    let g = s.grid()
+    let (a, b) = g.visible(s.scroll)
+    for r in a..b { out.push(s.strip(r)) }
+    for r in b..std.num.min(b + 4, g.rows) { out.push(s.strip(r)) }
+    for r in (if a > 2 { a - 2 } else { 0u64 })..a { out.push(s.strip(r)) }
+    out
+}
+
+/// Paints a picture from the library's files. An icon that can't be read leaves its place empty.
+pub fn paint(p: Picture) -> Painted needs { std.sys.Fs } {
+    let n = p.cells.len().to_u32()
+    let width = if n == 0 { 1u32 } else { (n - 1) * p.pitch + p.side }
+    let height = p.side
+    let rgba: Vec<u8> = std.Vec.filled<u8>(width.to_u64() * height.to_u64() * 4, 0u8)
+    let x: u32 = 0
+    for c in p.cells {
+        if (try std.sys.Fs.read(viyal.core.export_file(p.root, c.hash, c.kind))) is .Ok(bytes) {
+            let got = if c.kind == .Svg { try viyal.svg.rasterize(bytes, p.side) } else { try viyal.svg.rasterize_png(bytes, p.side) }
+            if got is .Ok(r) { place(mut rgba, width, r, x, p.side, if c.mono { .Some(p.ink) } else { .None }) }
+        }
+        x += p.pitch
+    }
+    Painted { key: p.key.clone(), alias: p.alias.clone(), width, height, rgba: move rgba }
+}
+
+/// Copies `r` into the middle of the `side` box at `x`, in `ink` when there is one.
+fn place(mut rgba: Vec<u8>, width: u32, r: viyal.svg.Raster, x: u32, side: u32, ink: Option<u32>) {
+    let w = std.num.min(r.width, side)
+    let h = std.num.min(r.height, side)
+    let left = x + (side - w) / 2
+    let top = (side - h) / 2
+    for y in 0..h {
+        let from = (y * r.width).to_u64() * 4
+        let to = ((top + y).to_u64() * width.to_u64() + left.to_u64()) * 4
+        for i in 0..w.to_u64() {
+            let a = from + i * 4
+            let b = to + i * 4
+            if r.rgba[a + 3] == 0 { continue }
+            if ink is .Some(c) {
+                rgba[b] = ((c >> 16) & 255).to_u8()
+                rgba[b + 1] = ((c >> 8) & 255).to_u8()
+                rgba[b + 2] = (c & 255).to_u8()
+            } else {
+                rgba[b] = r.rgba[a]
+                rgba[b + 1] = r.rgba[a + 1]
+                rgba[b + 2] = r.rgba[a + 2]
+            }
+            rgba[b + 3] = r.rgba[a + 3]
+        }
+    }
+}

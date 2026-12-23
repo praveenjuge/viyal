@@ -1,0 +1,104 @@
+/// SVG to React component source.
+namespace viyal.export
+
+/// `arrow right` becomes `ArrowRight`; names starting with a digit get an `Icon` prefix.
+pub fn component_name(name: str) -> str {
+    let out: str = ""
+    let start = true
+    for c in name.chars() {
+        if !std.text.is_alphanumeric(c) {
+            start = true
+        } else {
+            if start { out.push(upper(c)) } else { out.push_scalar(c) }
+            start = false
+        }
+    }
+    if out.is_empty() { return "Icon" }
+    if std.text.is_ascii_digit(out.byte(0)) { return "Icon$out" }
+    out
+}
+
+fn upper(c: std.text.Char) -> str {
+    let one: str = ""
+    one.push_scalar(c)
+    one.upper()
+}
+
+/// A React component that renders `svg`, spreading its props onto the root `<svg>`.
+pub fn to_jsx(svg: str, name: str) -> str {
+    let comp = component_name(name)
+    match (try viyal.svg.parse(svg)) {
+        .Ok(root) => {
+            let body: str = ""
+            write_el(root, 2, mut body)
+            "export function $comp(props) {\n  return (\n$body  );\n}\n"
+        }
+        .Err(_) => "// Could not read this SVG\nexport function $comp() {\n  return null;\n}\n"
+    }
+}
+
+fn write_el(el: viyal.svg.Element, depth: u64, mut out: str) {
+    let pad = "  ".repeat(depth)
+    out.push("$pad<${el.name}")
+    for a in el.attrs {
+        if a.key == "xmlns:xlink" { continue }
+        if a.key == "style" {
+            out.push(" style={{${style_object(a.value)}}}")
+        } else {
+            let value = viyal.svg.escape_attr(a.value).replace("{", "&#123;").replace("}", "&#125;")
+            out.push(" ${jsx_attr(a.key)}=\"$value\"")
+        }
+    }
+    if depth == 2 { out.push(" {...props}") }
+    let kids: Vec<viyal.svg.Element> = []
+    for c in el.children {
+        if !c.is_text() || !c.text.trim().is_empty() { kids.push(c.clone()) }
+    }
+    if kids.is_empty() {
+        out.push(" />\n")
+        return
+    }
+    out.push(">\n")
+    for c in kids {
+        // JSX treats `{` and `}` as expressions, so text goes in a string literal.
+        if c.is_text() { out.push("$pad  {${std.json.encode(unescape(c.text))}}\n") } else { write_el(c, depth + 1, mut out) }
+    }
+    out.push("$pad</${el.name}>\n")
+}
+
+/// The tree keeps text as written, entities included.
+fn unescape(text: str) -> str { text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+
+/// `stroke-width` becomes `strokeWidth`, `class` `className` and `xlink:href` `xlinkHref`;
+/// `data-*` and `aria-*` stay as they are.
+fn jsx_attr(k: str) -> str {
+    if k == "class" { return "className" }
+    if k == "for" { return "htmlFor" }
+    if k.starts_with("data-") || k.starts_with("aria-") { return k.clone() }
+    camel(k)
+}
+
+fn camel(s: str) -> str {
+    let out: str = ""
+    let up = false
+    for c in s.chars() {
+        if c == '-' || c == ':' {
+            up = true
+        } else if up {
+            out.push(upper(c))
+            up = false
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out
+}
+
+/// `fill:red; stroke-width:2` becomes `fill: "red", strokeWidth: "2"`.
+fn style_object(style: str) -> str {
+    let out: Vec<str> = []
+    for d in style.split(";") {
+        if (try d.find(":")) is .Ok(i) { out.push("${camel(d[..i].trim())}: ${std.json.encode(d[i + 1..].trim())}") }
+    }
+    std.text.join(out, ", ")
+}

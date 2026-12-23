@@ -1,0 +1,479 @@
+/// The app's tests: the real views over a real library, driven by clicks, keys and text. Work
+/// that belongs to workers runs in place, so each step ends settled.
+namespace viyal.app
+
+const DEMO_LIST: str = r#"{"prefix":"demo","uncategorized":["star","heart"],"categories":{"Shapes":["star"]}}"#
+const DEMO_ICONS: str = r#"{"prefix":"demo","lastModified":42,"width":24,"height":24,"icons":{"star":{"body":"<path d='M12 2l3 7h7l-6 4 2 7-6-4-6 4 2-7-6-4h7z'/>"},"heart":{"body":"<path d='M12 21C5 15 2 11 2 7a5 5 0 0 1 10 0 5 5 0 0 1 10 0c0 4-3 8-10 14z'/>"}}}"#
+
+/// An Iconify with one small set, so no test needs the network.
+layer Demo: viyal.iconify.Web {
+    fn get(url: str) -> str fails { viyal.iconify.Error } {
+        if url.contains("/collection?") { return DEMO_LIST }
+        if url.contains("/demo.json") { return DEMO_ICONS }
+        fail .Http("404 $url")
+    }
+
+    fn download(url: str, _path: str, _max: u64) fails { viyal.iconify.Error } { fail .Http(url.clone()) }
+}
+
+struct Rig {
+    w: ui.Scene<Msg>
+    sh: ui.FakeShell
+    s: State
+    lib: viyal.core.Library
+    dir: std.test.TempDir
+}
+
+const ROOT: ui.Id = ui.key("root")
+
+fn draw(s: State, mut v: ui.View<Msg>) { s.view(mut v) }
+fn on(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    handle(mut s, move m, mut c)
+    c
+}
+
+fn rig(count: u64) -> Rig needs { Inside, std.sys.Env } fails { viyal.core.Error, std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("viyal-app")?
+    errdefer std.test.TempDir.close_quiet(move dir)
+    let root = "${dir.path()}/Library.viyal"
+    let lib = viyal.core.open(root)?
+    if count > 0 {
+        let source = "${dir.path()}/source"
+        viyal.core.write_fixtures(source, count)?
+        let sets: Vec<str> = []
+        for e in std.sys.Fs.list(source)? { sets.push("$source/${e.name}") }
+        let _ = lib.add(viyal.core.collect_paths(sets), viyal.core.Target {}, { _p => () })?
+    }
+    let s = state_on(mut lib, root)
+    let w = ui.Scene.open<Msg>(4096, s.width, s.height)
+    w.prefer(.Instant)
+    let r = Rig { w: move w, sh: ui.FakeShell {}, s: move s, lib: move lib, dir: move dir }
+    r.rest()
+    r
+}
+
+fn Rig.done(move r: Rig) needs { viyal.core.Sqlite, std.sys.Fs } {
+    let Rig { w, sh: _, s: _, lib, dir } = move r
+    w.close()
+    lib.close()
+    std.test.TempDir.close_quiet(move dir)
+}
+
+/// Does the outstanding work, then draws until nothing's pending.
+fn Rig.rest(mut r: Rig) needs { Inside } {
+    settle(mut r.s, mut r.lib)
+    r.w.invalidate()
+    for _ in 0..2u64 { let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw) }
+}
+
+/// Whether the window has nothing left to move or draw.
+fn Rig.still(mut r: Rig) -> bool { r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw) is .Idle }
+
+fn Rig.input(mut r: Rig, ev: ui.Input) needs { Inside } {
+    r.w.input_with(mut r.s, ev, draw, on)
+    r.rest()
+}
+
+fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) needs { Inside } { r.input(.Key { key, mods }) }
+
+fn Rig.act(mut r: Rig, move m: Msg) needs { Inside } {
+    update(mut r.s, move m)
+    r.rest()
+}
+
+fn Rig.shows(r: Rig, id: ui.Id) -> bool { r.w.rect_of(id) is .Some(_) }
+
+/// A real click in the middle of `id`.
+fn Rig.click(mut r: Rig, id: ui.Id) -> bool needs { Inside } {
+    let .Some(at) = r.w.rect_of(id) else { return false }
+    r.click_at(at.x + at.w / 2.0, at.y + at.h / 2.0)
+    true
+}
+
+fn Rig.click_at(mut r: Rig, x: f32, y: f32) needs { Inside } {
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+}
+
+/// Types into the field `f`, replacing what's there.
+fn Rig.type_in(mut r: Rig, f: Field, text: str) -> bool needs { Inside } {
+    let id = r.s.field_id(f)
+    if !r.shows(id) { return false }
+    r.input(.Focus { id })
+    r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    r.input(.Commit { text: text.clone() })
+    r.s.focus == .Some(f)
+}
+
+fn side(row: str) -> ui.Id { ROOT.child("main").child("panes").child("sidebar").child("list").child(row).child("hit") }
+fn tool(name: str) -> ui.Id { ROOT.child("main").child("bar").child("tools").child(name).child("hit") }
+fn grid_id() -> ui.Id { ROOT.child("main").child("panes").child("center").child("grid") }
+
+fn Rig.tile_id(r: Rig, i: u64) -> ui.Id {
+    let cols = r.s.grid().cols
+    grid_id().child("rows").child("row-${i / cols}").child("tiles").child("tile-${r.s.tiles[i].id}")
+}
+
+const NONE: ui.Mods = ui.Mods {}
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
+
+test "shows the library and builds only the tiles on screen" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(600)?
+        assert r.s.tiles.len() == 600
+        assert r.s.totals.all == 600
+        assert r.shows(side("all"))
+        assert r.shows(r.tile_id(0))
+        assert !r.shows(r.tile_id(599))
+        r.act(.Scroll(1.0e6))
+        assert r.shows(r.tile_id(599))
+        assert !r.shows(r.tile_id(0))
+        r.done()
+    }
+}
+
+test "clicking selects, and the inspector shows the icon" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(40)?
+        assert r.click(r.tile_id(0))
+        assert r.s.selected.len() == 1
+        assert r.s.detail is .Some(d) && d.icon.name == r.s.tiles[0].name
+        assert r.s.name_edit.value == r.s.tiles[0].name
+        assert r.shows(r.s.field_id(.Name))
+        // Shift extends the range from the first tile.
+        let (x, y) = (r.s.press_x, r.s.press_y)
+        r.act(.Press { at: .Some(3), cmd: false, shift: true, x, y })
+        assert r.s.selected.len() == 4
+        r.key(.Char { ch: 'a' }, CMD)
+        assert r.s.selected.len() == 40
+        r.key(.Escape, NONE)
+        assert r.s.selected.is_empty()
+        r.done()
+    }
+}
+
+test "arrow keys move through the grid" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(60)?
+        r.key(.Right, NONE)
+        assert r.s.cursor == .Some(0)
+        r.key(.Right, NONE)
+        assert r.s.cursor == .Some(1)
+        let cols = r.s.grid().cols
+        assert cols > 1
+        r.key(.Down, NONE)
+        assert r.s.cursor == .Some(1 + cols)
+        r.key(.Right, ui.Mods { shift: true })
+        assert r.s.selected.len() == 2
+        r.key(.Space, NONE)
+        assert r.s.modal == .None
+        r.key(.Escape, NONE)
+        r.key(.Home, NONE)
+        r.key(.Space, NONE)
+        assert r.s.modal == .Some(.QuickLook)
+        r.key(.Escape, NONE)
+        assert r.s.modal is .None
+        r.done()
+    }
+}
+
+test "search finds by name and through typos" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(300)?
+        assert r.type_in(.Search, "arow")
+        assert r.s.search.value == "arow"
+        assert !r.s.tiles.is_empty()
+        let found = false
+        for t in r.s.tiles { if t.name.contains("arrow") { found = true } }
+        assert found
+        assert r.type_in(.Search, "zzzzqqq")
+        assert r.s.tiles.is_empty()
+        assert r.shows(grid_id().child("empty").child("title"))
+        r.key(.Escape, NONE)
+        assert r.s.search.value.is_empty()
+        assert r.s.tiles.len() == 300
+        r.done()
+    }
+}
+
+fn copied(s: State) -> Option<str> {
+    for e in s.effects { if e is .Copy(t) { return .Some(t.clone()) } }
+    .None
+}
+
+test "copying puts optimized SVG or JSX on the clipboard" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(10)?
+        assert r.click(r.tile_id(0))
+        r.key(.Char { ch: 'c' }, CMD)
+        assert copied(r.s) is .Some(svg) && svg.starts_with("<svg")
+        r.s.effects = []
+        r.key(.Char { ch: 'c' }, CMD_SHIFT)
+        assert copied(r.s) is .Some(jsx) && jsx.contains("{...props}")
+        // Copying counts as use.
+        assert r.s.totals.recent == 1
+        r.done()
+    }
+}
+
+test "trash, undo and redo from the keyboard" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(20)?
+        assert r.click(r.tile_id(0))
+        r.key(.Backspace, CMD)
+        assert r.s.tiles.len() == 19
+        assert r.s.totals.trash == 1
+        assert r.s.notes.len() == 1 && r.s.notes[0].undo
+        r.key(.Char { ch: 'z' }, CMD)
+        assert r.s.tiles.len() == 20
+        assert r.s.totals.trash == 0
+        r.key(.Char { ch: 'z' }, CMD_SHIFT)
+        assert r.s.totals.trash == 1
+        r.done()
+    }
+}
+
+test "dropping files imports them, and pasting adds an icon" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(0)?
+        assert r.shows(grid_id().child("empty").child("title"))
+        let drop = "${r.dir.path()}/drop"
+        assert (try std.sys.Fs.make_dir_all(drop)) is .Ok(_)
+        for i in 0..5u64 {
+            let svg: [u8] = viyal.core.fixture_svg(i)
+            assert (try std.sys.Fs.write("$drop/icon-$i.svg", svg.to_vec())) is .Ok(_)
+        }
+        r.act(.DragOver)
+        let .Some(at) = r.w.rect_of(grid_id()) else { assert false; return }
+        r.input(.Move { x: at.x + 40.0, y: at.y + 40.0 })
+        assert r.s.drop_target == .Some(.Grid)
+        r.act(.Dropped([drop]))
+        assert r.s.totals.all == 5
+        // A dropped folder becomes a set.
+        assert r.s.sets.len() == 1
+        assert !r.s.drag_over
+        r.act(.Pasted(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></svg>"#))
+        assert r.s.totals.all == 6
+        let named = false
+        for t in r.s.tiles { if t.name == "Pasted icon" { named = true } }
+        assert named
+        r.done()
+    }
+}
+
+test "the sidebar opens the file picker and the Iconify browser" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(0)?
+        assert r.click(side("import"))
+        assert r.s.effects.contains(Effect.ChooseFiles)
+        let picked = "${r.dir.path()}/picked"
+        assert (try viyal.core.write_fixtures(picked, 3)) is .Ok(_)
+        r.act(.Chosen([picked]))
+        assert r.s.totals.all == 3
+        assert r.click(side("iconify"))
+        assert r.s.modal == .Some(.Iconify)
+        r.done()
+    }
+}
+
+test "groups, tags and smart collections" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(30)?
+        assert r.click(ROOT.child("main").child("panes").child("sidebar").child("list").child("groups").child("add").child("hit"))
+        assert r.s.groups.len() == 1
+        assert r.s.renaming is .Some(_)
+        assert r.type_in(.Rename, "Brand")
+        r.key(.Enter, NONE)
+        assert r.s.groups[0].name == "Brand"
+        assert r.s.renaming is .None
+
+        let group = r.s.groups[0].id
+        for i in 0..3u64 { r.act(.Press { at: .Some(i), cmd: i > 0, shift: false, x: 0.0, y: 0.0 }) }
+        r.act(.Release)
+        r.s.apply(.AddToGroup(group, r.s.selection()))
+        r.rest()
+        assert r.type_in(.Tag, "brand")
+        r.key(.Enter, NONE)
+        assert r.s.tags.len() == 1
+
+        assert r.click(side("group-$group"))
+        assert r.s.scope == .Group(group)
+        assert r.s.tiles.len() == 3
+        assert r.click(side("tag-${r.s.tags[0].id}"))
+        assert r.s.tiles.len() == 3
+
+        assert r.click(side("all"))
+        r.act(.Toggle(.Style(.Fill)))
+        r.act(.AskSmart)
+        assert r.type_in(.SmartName, "Filled")
+        r.key(.Enter, NONE)
+        assert r.s.smart.len() == 1
+        assert r.s.scope is .Smart(_)
+        assert !r.s.tiles.is_empty()
+        // The collection holds the filter now.
+        assert r.s.filter.is_empty()
+        r.done()
+    }
+}
+
+test "the filter popover and the export dialog open and close" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(20)?
+        assert r.click(tool("filters"))
+        assert r.s.filter_open
+        let stroke = ROOT.child("filter-layer").child("at").child("popover").child("style").child("list").child("line-0").child("c-0").child("hit")
+        assert r.click(stroke)
+        assert r.s.filter.styles.len() == 1
+        assert r.s.tiles.len() < 20
+        r.key(.Escape, NONE)
+        assert !r.s.filter_open
+        assert r.click(r.tile_id(0))
+        r.key(.Char { ch: 'e' }, CMD)
+        assert r.s.modal == .Some(.Export)
+        assert r.shows(ROOT.child("modal"))
+        r.key(.Escape, NONE)
+        assert r.s.modal is .None
+        assert !r.shows(ROOT.child("modal"))
+        r.done()
+    }
+}
+
+test "exporting writes an SVG and PNGs at each scale" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(4)?
+        let out = "${r.dir.path()}/out"
+        assert (try std.sys.Fs.make_dir_all(out)) is .Ok(_)
+        r.key(.Char { ch: 'a' }, CMD)
+        r.key(.Char { ch: 'e' }, CMD)
+        r.act(.ExportPng)
+        r.act(.RunExport)
+        assert r.s.effects.contains(Effect.ChooseFolder)
+        r.act(.ExportInto(out.clone()))
+        assert (try std.sys.Fs.list(out)) is .Ok(files) && files.len() == 12
+        assert r.s.modal is .None
+        r.done()
+    }
+}
+
+test "adding a set from Iconify" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(0)?
+        r.s.modal = .Some(.Iconify)
+        r.s.iconify.sets = sample_sets()
+        r.s.iconify.phase = .Ready
+        r.rest()
+        r.act(.Install("demo", "Demo"))
+        assert r.s.sets.len() == 1 && r.s.sets[0].prefix == Option.Some("demo")
+        assert r.s.modal is .None
+        assert r.s.tiles.len() == 2
+        // Its category is now a search word for it.
+        assert r.type_in(.Search, "shapes")
+        assert r.s.tiles.len() == 1 && r.s.tiles[0].name == "star"
+        r.done()
+    }
+}
+
+test "every field is where the keyboard looks for it" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(8)?
+        assert r.shows(r.s.field_id(.Search))
+        r.act(.Do(.NewSet))
+        assert r.shows(r.s.field_id(.Rename))
+        r.act(.CancelField(.Rename))
+        assert r.click(r.tile_id(0))
+        for f in [Field.Name, Field.Tag, Field.Note] { assert r.shows(r.s.field_id(f)) }
+        r.key(.Char { ch: 'a' }, CMD)
+        assert r.shows(r.s.field_id(.Tag))
+        r.act(.Do(.Export))
+        r.act(.ExportPng)
+        for f in [Field.ExportSize, Field.ExportColor, Field.ExportPattern] { assert r.shows(r.s.field_id(f)) }
+        r.act(.CloseModal)
+        r.act(.AskSmart)
+        assert r.shows(r.s.field_id(.SmartName))
+        r.s.modal = .Some(.Iconify)
+        r.rest()
+        assert r.shows(r.s.field_id(.IconifySearch))
+        r.done()
+    }
+}
+
+test "names, notes and tags are saved from the inspector" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(6)?
+        assert r.click(r.tile_id(0))
+        let id = r.s.tiles[0].id
+        assert r.type_in(.Name, "Zebra")
+        r.key(.Enter, NONE)
+        assert r.s.tile_of(id) is .Some(t) && t.name == "Zebra"
+        assert r.type_in(.Note, "first")
+        r.key(.Enter, NONE)
+        r.input(.Focus { id: r.s.field_id(.Note) })
+        r.input(.Commit { text: "second" })
+        r.input(.Focus { id: r.s.field_id(.Name) })
+        assert r.s.detail is .Some(d) && d.icon.notes == "first\nsecond"
+        assert r.type_in(.Tag, "animal")
+        r.key(.Enter, NONE)
+        assert r.s.detail is .Some(d) && d.tags.len() == 1 && d.tags[0] == "animal"
+        r.act(.RemoveTag("animal"))
+        assert r.s.detail is .Some(d) && d.tags.is_empty()
+        r.done()
+    }
+}
+
+test "every scene draws the window" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        for name in SCENES {
+            // The big library has its own test.
+            if name == "library-50k" { continue }
+            let r = rig(if scene_size(name) == 0 { 0u64 } else { 60u64 })?
+            stage_scene(mut r.s, mut r.lib, name)
+            r.rest()
+            assert r.shows(ROOT)
+            assert r.shows(side("all"))
+            r.done()
+        }
+    }
+}
+
+test "nothing animates" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(30)?
+        assert r.click(tool("inspector"))
+        assert !r.s.inspector_open && r.still()
+        assert r.click(tool("inspector"))
+        assert r.click(r.tile_id(0))
+        assert r.still()
+        r.key(.Char { ch: 'e' }, CMD)
+        assert r.still()
+        r.key(.Escape, NONE)
+        assert r.still()
+        assert r.click(tool("filters"))
+        assert r.still()
+        r.act(.ToggleFilters)
+        r.key(.Backspace, CMD)
+        assert r.still()
+        r.done()
+    }
+}
+
+/// Search stays under 50 ms on a 50,000-icon library. Slow to set up the first time, so it only
+/// runs when asked: `VIYAL_SLOW_TESTS=1 blood test --release 'search is fast on 50,000 icons'`.
+test "search is fast on 50,000 icons" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        if std.sys.Env.var("VIYAL_SLOW_TESTS") is .None { return }
+        let root = fixture_library("fixtures/generated", 50_000)?
+        let lib = viyal.core.open(root)?
+        defer lib.close()
+        for text in ["arrow", "arow", "bell plus", "zzzz", "a"] {
+            let filter = viyal.core.Filter { text: text.clone() }
+            let _ = lib.query_tiles(.All, filter)?
+            let start = std.sys.Clock.now()
+            let n = lib.query_tiles(.All, filter)?.len()
+            let ms = (std.sys.Clock.now() - start) / 1_000_000
+            let _ = try std.sys.Stdio.write_out_or_broken_pipe("$text: $n results in $ms ms\n")
+            assert ms < 50
+        }
+    }
+}

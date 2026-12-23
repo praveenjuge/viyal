@@ -1,0 +1,165 @@
+/// The left pane: the library, sets, groups, tags, smart collections and the Trash.
+namespace viyal.app
+
+const ROW_H: f32 = 28.0
+const ROW_GAP: f32 = 2.0
+
+fn count_text(n: i64) -> str { if n <= 0 { "" } else { "$n" } }
+
+/// What the mouse does on a row besides clicking it.
+fn row_input(t: Target, over: bool, hovered: bool, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Down { button, clicks } => {
+            if button is .Right { return .Send(.Menu(t)) }
+            if clicks == 2 {
+                match t {
+                    .Set(_) | .Group(_) | .Tag(_) | .Smart(_) => return .Send(.StartRename(t))
+                    _ => ()
+                }
+            }
+            .Pass
+        }
+        .Move => if over && !hovered { .Send(.DragHover(.Some(t))) } else if over { .Take } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Group rows also move by dragging, so a press waits for its release to count as a click.
+fn group_input(id: i64, row: u64, drag: Option<GroupDrag>, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Down { button, clicks } => if button is .Left && clicks == 1 { .Send(.GroupGrab(id, row)) } else { .Pass }
+        .Move => {
+            let .Some(d) = drag else { return .Pass }
+            if d.id != id { return .Pass }
+            let by = (ev.y / (ROW_H + ROW_GAP)).floor().to_i64()
+            if d.from.to_i64() + by == d.to.to_i64() { .Take } else { .Send(.GroupPull(by)) }
+        }
+        .Up { button: _ } => if drag is .Some(_) { .Send(.GroupDrop) } else { .Pass }
+        .Cancel => if drag is .Some(_) { .Send(.GroupPull(0)) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// One sidebar row.
+struct RowSpec {
+    glyph: str
+    label: str
+    count: str = ""
+    selected: bool = false
+    depth: u64 = 0
+    target: Option<Target> = .None
+    /// Its place among the groups, for dragging.
+    group: Option<u64> = .None
+}
+
+fn State.side_row(s: State, mut v: ui.View<Msg>, p: Palette, key: str, r: RowSpec, move msg: Msg) {
+    let left = 10.0 + r.depth.to_f32() * 14.0
+    let width = s.sidebar_w - 16.0
+    let onto = r.target is .Some(t) && s.drop_target == .Some(t)
+    let landing = r.group is .Some(i) && s.group_drag is .Some(d) && d.from != d.to && d.to == i
+    let box_style = v.style(ui.Style {
+        radius: 6.0, bg: .Some(if onto { p.picked } else if r.selected { p.control } else { p.clear })
+        border_w: if onto || landing { 1.5 } else { 0.0 }, border: .Some(p.accent), transition: .Snap
+    })
+    v.stack(key, ui.Box { style: box_style, h: .Fixed { pt: ROW_H } }) { mut v =>
+        let renames = r.target is .Some(t) && s.renaming == .Some(t)
+        if renames {
+            let pad = v.style(ui.Style { pad: ui.Insets { left: left + 20.0, top: 0.0, right: 2.0, bottom: 0.0 } })
+            v.row("edit", ui.Box { style: pad, h: .Fill }) { mut v => s.field(mut v, p, "rename", "Name", "", .Rename, s.rename_edit, .Fill, .None) }
+        } else {
+            let st = v.style(ui.Style {
+                pad: ui.Insets { left: left + 24.0, top: 6.0, right: 8.0, bottom: 6.0 }, radius: 6.0, font: font(BODY, false), text_align: .Some(.Left)
+                color: .Some(if r.selected { p.text } else { p.muted }), hover_color: .Some(p.text), bg: .Some(p.clear), hover_bg: .Some(p.hover), pressed_bg: .Some(p.hover), transition: .Snap
+            })
+            let room = width - left - 24.0 - 8.0 - (if r.count.is_empty() { 0.0f32 } else { text_width(r.count, SMALL) + 8.0 })
+            v.button_box("hit", fit(r.label, room, BODY), .Fill, .Fill, st, move msg)
+            if r.selected { v.describe(ui.SELECTED, r.count) } else { v.describe(0, r.count) }
+            if r.target is .Some(t) && r.group is .Some(i) && t is .Group(id) { v.on_input { move ev => group_input(id, i, s.group_drag, move ev) } }
+        }
+        let over = v.style(ui.Style { pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 } })
+        v.row("face", ui.Box { style: over, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            s.glyph(mut v, "icon", r.glyph, !r.selected)
+            push_w(mut v, "gap")
+            if !renames && !r.count.is_empty() { words(mut v, "count", r.count, SMALL, false, p.muted) }
+        }
+    }
+    if r.target is .Some(t) { v.on_input { move ev => row_input(t, s.drag_over, onto, move ev) } }
+}
+
+fn State.section(s: State, mut v: ui.View<Msg>, p: Palette, key: str, title: str, x: Section, add: Option<Command>, add_label: str) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    v.row(key, ui.Box { style: st, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+        let open = !s.folded(x)
+        let w = text_width(title, SMALL).ceil() + 26.0
+        v.stack("fold", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+            let b = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 }, font: font(SMALL, true), text_align: .Some(.Left), color: .Some(p.muted), hover_color: .Some(p.text)
+                bg: .Some(p.clear), hover_bg: .Some(p.clear), pressed_bg: .Some(p.clear), transition: .Snap
+            })
+            v.button_box("hit", title, .Fill, .Fill, b, .Fold(x))
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+            let over = v.style(ui.Style { pad: ui.Insets { left: w - 24.0, top: 3.0, right: 0.0, bottom: 0.0 } })
+            v.row("mark", ui.Box { style: over, h: .Fill }) { mut v => s.glyph(mut v, "chevron", if open { "open" } else { "folded" }, true) }
+        }
+        push_w(mut v, "gap")
+        if add is .Some(c) { s.icon_button(mut v, p, "add", "plus", add_label, 22.0, .Do(c)) }
+    }
+}
+
+fn State.scope_row(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label: str, glyph: str, n: i64, scope: viyal.core.Scope, target: Option<Target>) {
+    s.side_row(mut v, p, key, RowSpec { glyph: glyph.clone(), label: label.clone(), count: count_text(n), selected: s.scope == scope, target }, .Go(scope))
+}
+
+pub fn State.sidebar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_w }, h: .Fill }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 } })
+        v.scroll("list", ui.Box { style: pad, h: .Fill, gap: ROW_GAP }) { mut v =>
+            let head = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+            v.row("library", ui.Box { style: head, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => words(mut v, "title", "Library", SMALL, true, p.muted) }
+            s.scope_row(mut v, p, "all", "All Icons", "all", s.totals.all, .All, .Some(.All))
+            s.scope_row(mut v, p, "recent", "Recent", "recent", s.totals.recent, .Recent, .None)
+            s.side_row(mut v, p, "iconify", RowSpec { glyph: "globe", label: "Browse Iconify", selected: s.modal == .Some(.Iconify) }, .Do(.BrowseIconify))
+            s.side_row(mut v, p, "import", RowSpec { glyph: "import", label: "Import Icons" }, .Do(.Import))
+
+            s.section(mut v, p, "sets", "Sets", .Sets, .Some(.NewSet), "New Set")
+            if !s.folded(.Sets) {
+                for x in s.sets { s.scope_row(mut v, p, "set-${x.id}", x.name, "set", x.count, .Set(x.id), .Some(.Set(x.id))) }
+            }
+
+            s.section(mut v, p, "groups", "Groups", .Groups, .Some(.NewGroup), "New Group")
+            if !s.folded(.Groups) {
+                let i: u64 = 0
+                for r in s.group_rows() {
+                    let n: i64 = 0
+                    for g in s.groups { if g.id == r.id { n = g.count } }
+                    let spec = RowSpec {
+                        glyph: "group", label: s.group_name(r.id) ?? "", count: count_text(n), selected: s.scope == .Group(r.id)
+                        depth: r.depth, target: .Some(.Group(r.id)), group: .Some(i)
+                    }
+                    s.side_row(mut v, p, "group-${r.id}", spec, .Go(.Group(r.id)))
+                    i += 1
+                }
+            }
+
+            s.section(mut v, p, "tags", "Tags", .Tags, .None, "")
+            if !s.folded(.Tags) {
+                for t in s.tags { s.scope_row(mut v, p, "tag-${t.id}", t.name, "tag", t.count, .Tag(t.id), .Some(.Tag(t.id))) }
+            }
+
+            s.section(mut v, p, "smart", "Smart Collections", .Smart, .None, "")
+            if !s.folded(.Smart) {
+                for c in s.smart { s.scope_row(mut v, p, "smart-${c.id}", c.name, "smart", 0, .Smart(c.id), .Some(.Smart(c.id))) }
+            }
+        }
+        let foot = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 } })
+        v.col("foot", ui.Box { style: foot, gap: ROW_GAP }) { mut v =>
+            match s.update {
+                .None => ()
+                .Ready(version) => s.side_row(mut v, p, "update", RowSpec { glyph: "update", label: "Restart to Update to $version" }, .Do(.InstallUpdate))
+                .Installing => s.side_row(mut v, p, "update", RowSpec { glyph: "update", label: "Updating…" }, .Nothing)
+            }
+            s.scope_row(mut v, p, "trash", "Trash", "trash", s.totals.trash, .Trash, .Some(.Trash))
+        }
+    }
+}

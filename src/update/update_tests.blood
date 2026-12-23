@@ -1,0 +1,38 @@
+namespace viyal.update
+
+/// The feed of a release the Rust app published, which its installed copies still trust.
+const PUBLISHED: str = r#"{"schema":1,"app":"viyal","artifact":"desktop","channel":"stable","sequence":4,"release":{"version":"0.1.3","rollout_percent":100,"targets":{
+"darwin-aarch64":{"url":"https://github.com/praveenjuge/viyal/releases/download/v0.1.3/Viyal-0.1.3-universal.app.zip","size":45078324,"sha256":"c50104fa2fbb0d9bfc00fb0ca9b920221aedc82a243e75a2fd086ce9b20eb0f0","signature":"qt4mHSYkjSRGup3IcFEAFCMDXrbmAgQflOhcRjEA4Vctsj1rE/MqdmdZNdZLQDwo5QNZSg6VUJ7p9CAkMnLiCg=="},
+"darwin-x86_64":{"url":"https://github.com/praveenjuge/viyal/releases/download/v0.1.3/Viyal-0.1.3-universal.app.zip","size":45078324,"sha256":"c50104fa2fbb0d9bfc00fb0ca9b920221aedc82a243e75a2fd086ce9b20eb0f0","signature":"ogR51p4CZ1d4/I1ovdMn8OQfnRzeKDSyQeeYPG7ggpgETPS9hmGQt/xG83tICTcWIWRpKD8/H137xb8ngx2HDw=="}}}}"#
+
+test "a published feed still checks out, and a changed one doesn't" {
+    let m = parse(PUBLISHED)?
+    let .Some(key) = key_from_hex(PUBLIC_KEY) else { assert false; return }
+    assert m.version == "0.1.3" && m.sequence == 4 && m.targets.len() == 2
+    for t in m.targets { assert is_signed(m, t, key) }
+    let t = m.targets[0].clone()
+    t.size += 1
+    assert !is_signed(m, t, key)
+    let later = Manifest { sequence: 5, ..m.clone() }
+    assert !is_signed(later, m.targets[0], key)
+}
+
+test "what we sign reads back" {
+    let seed: [u8; 32] = [7u8; 32]
+    let m = Manifest { sequence: 9, version: "1.2.3", targets: [] }
+    let t = Target { key: "darwin-aarch64", url: "https://x/y.zip", size: 12, sha256: "ab", signature: "" }
+    t.signature = sign(m, t, seed)
+    m.targets.push(move t)
+    let back = parse(to_json(m))?
+    assert back == m
+    assert is_signed(back, back.targets[0], std.crypto.ed25519_public(seed))
+}
+
+test "a feed for another app is refused" {
+    let got: Option<Manifest> = try parse(PUBLISHED.replace("\"app\":\"viyal\"", "\"app\":\"other\""))
+    assert got is .None
+}
+
+test "versions compare by number" {
+    assert is_newer("0.10.0", "0.9.9") && is_newer("1.0", "0.9.9") && !is_newer("0.2.0", "0.2.0") && !is_newer("0.1.9", "0.2.0")
+}

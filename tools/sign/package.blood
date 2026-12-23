@@ -1,0 +1,6 @@
+/// Signs the update feed.
+Package {
+    name: "viyal.sign"
+    entry: "viyal.sign.main"
+    deps: [Dep { name: "viyal", allow_ffi: true }]
+}

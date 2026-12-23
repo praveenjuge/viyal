@@ -1,0 +1,25 @@
+/// Viyal: a native macOS icon manager for SVG and PNG icons.
+Package {
+    name: "viyal"
+    version: "0.2.0"
+    entry: "viyal.main"
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy", "viyal_*"]
+        common: Link { c_sources: ["src/native/bridge.c"], include_dirs: ["src/native"] }
+        macos: Link {
+            c_sources: ["src/native/bridge_mac.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit"]
+            libs: ["sqlite3"]
+        }
+        linux: Link { c_sources: ["src/native/bridge_stub.c"], libs: ["sqlite3"] }
+    }
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

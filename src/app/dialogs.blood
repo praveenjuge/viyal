@@ -1,0 +1,199 @@
+/// Dialogs and notes: export, the Iconify browser, saving a smart collection, emptying the
+/// Trash, Quick Look, and the corner notes.
+namespace viyal.app
+
+const LIST_H: f32 = 360.0
+const SET_H: f32 = 52.0
+
+/// A dialog in the middle of the window, over everything else.
+@inline
+fn dialog(mut v: ui.View<Msg>, p: Palette, key: str, title: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim), transition: .Snap })
+    v.stack("modal", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(p.clear) })
+        v.rect("backdrop", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(.CloseModal)
+        v.decorative()
+        v.col("center", ui.Box.fill()) { mut v =>
+            push_h(mut v, "top")
+            v.row("middle", ui.Box { h: .Hug }) { mut v =>
+                push_w(mut v, "left")
+                v.col(key, ui.Box { style: panel(mut v, p, 0.0), w: .Fixed { pt: w }, h: .Hug }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .CloseModal)
+                    let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 0.0 } })
+                    v.row("head", ui.Box { style: head }) { mut v => line(mut v, "title", title, w - 34.0, 14.0, true, p.text, .Left) }
+                    body(mut v)
+                }
+                push_w(mut v, "right")
+            }
+            push_h(mut v, "bottom")
+        }
+    }
+}
+
+fn buttons(mut v: ui.View<Msg>, p: Palette, cancel: str, go: Option<(str, Look, Msg)>) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.row("buttons", ui.Box { style: st, gap: 8.0 }) { mut v =>
+        push_w(mut v, "gap")
+        button(mut v, p, "cancel", cancel, .Ghost, .Fixed { pt: button_w(cancel) }, .CloseModal)
+        if go is .Some(g) { button(mut v, p, "go", g.0, g.1, .Fixed { pt: button_w(g.0) }, g.2.clone()) }
+    }
+}
+
+pub fn State.dialogs(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.modal is .Some(m) {
+        match m {
+            .Export => s.export_dialog(mut v, p)
+            .Iconify => s.iconify_dialog(mut v, p)
+            .NewSmart => s.smart_dialog(mut v, p)
+            .EmptyTrash => s.trash_dialog(mut v, p)
+            .QuickLook => s.quick_look(mut v, p)
+        }
+    }
+    s.note_stack(mut v, p)
+}
+
+fn State.labelled(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label: str, hint: str, f: Field, text: ui.TextField, w: f32) {
+    v.row("row-$key", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        words(mut v, "label", label, BODY, false, p.muted)
+        s.field(mut v, p, key, label, hint, f, text, .Fixed { pt: w }, .None)
+    }
+}
+
+fn State.export_dialog(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let n = s.selected.len()
+    let f = s.export
+    dialog(mut v, p, "export", if n == 1 { "Export 1 Icon" } else { "Export $n Icons" }, 420.0) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } })
+        v.col("form", ui.Box { style: pad, gap: 12.0 }) { mut v =>
+            v.row("formats", ui.Box { gap: 16.0 }) { mut v =>
+                s.checkbox(mut v, p, "svg", "SVG", f.svg, .ExportSvg)
+                s.checkbox(mut v, p, "png", "PNG", f.png, .ExportPng)
+            }
+            if f.png {
+                v.row("scales", ui.Box { gap: 16.0 }) { mut v =>
+                    for i in 0..3u64 { s.checkbox(mut v, p, "scale-$i", "@${i + 1}x", f.scales[i], .ExportScale(i)) }
+                }
+                s.labelled(mut v, p, "size", "Size in Pixels", "", .ExportSize, f.size, 80.0)
+            }
+            s.labelled(mut v, p, "color", "Color", "Keep Colors", .ExportColor, f.color, 160.0)
+            s.labelled(mut v, p, "pattern", "File Name", "", .ExportPattern, f.pattern, 200.0)
+        }
+        buttons(mut v, p, "Cancel", .Some((if f.busy { "Exporting…" } else { "Export" }, if f.busy { Look.Off } else { Look.Normal }, Msg.RunExport)))
+    }
+}
+
+/// The sets the search leaves.
+fn State.matching_sets(s: State) -> Vec<viyal.iconify.Collection> {
+    let want = s.iconify.search.value.trim().lower()
+    let out: Vec<viyal.iconify.Collection> = []
+    for c in s.iconify.sets {
+        if out.len() == 400 { break }
+        if want.is_empty() || c.name.lower().contains(want) || c.prefix.contains(want) || c.category.lower().contains(want) { out.push(c.clone()) }
+    }
+    out
+}
+
+fn State.iconify_dialog(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let f = s.iconify
+    dialog(mut v, p, "iconify", "Iconify", 520.0) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 8.0 } })
+        v.col("find", ui.Box { style: pad }) { mut v => s.field(mut v, p, "search", "Search Sets", "Search Sets", .IconifySearch, f.search, .Fill, .Some("search")) }
+        if f.phase is .Failed(why) {
+            v.col("failed", ui.Box { h: .Fixed { pt: LIST_H }, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                words(mut v, "title", "Couldn't Reach Iconify", 14.0, true, p.text)
+                let st = v.style(ui.Style { font: ui.Font.aligned(SMALL, ui.FACE_REGULAR, .Center), color: .Some(p.muted), text_align: .Some(.Center) })
+                v.text_box("why", why, .Fixed { pt: 360.0 }, .Hug, st)
+                button(mut v, p, "retry", "Try Again", .Normal, .Fixed { pt: button_w("Try Again") }, .Do(.BrowseIconify))
+            }
+        } else if f.sets.is_empty() {
+            v.col("loading", ui.Box { h: .Fixed { pt: LIST_H }, align: .Center, justify: .Center }) { mut v => words(mut v, "text", "Loading Sets…", SMALL, false, p.muted) }
+        } else {
+            v.scroll("list", ui.Box { h: .Fixed { pt: LIST_H } }) { mut v =>
+                for c in s.matching_sets() { s.set_row(mut v, p, c) }
+            }
+        }
+        buttons(mut v, p, "Done", .None)
+    }
+}
+
+fn State.set_row(s: State, mut v: ui.View<Msg>, p: Palette, c: viyal.iconify.Collection) {
+    let installed = false
+    for x in s.sets { if x.prefix == Option.Some(c.prefix.clone()) { installed = true } }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+    v.row("set-${c.prefix}", ui.Box { style: st, h: .Fixed { pt: SET_H }, gap: 12.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "name", c.name, 370.0, BODY, true, p.text, .Left)
+            line(mut v, "detail", "${c.total} icons · ${if c.license.is_empty() { "Unknown license" } else { c.license }}", 370.0, SMALL, false, p.muted, .Left)
+        }
+        if s.iconify.installing is .Some(now) && now.prefix == c.prefix {
+            progress(mut v, p, "progress", fraction(now.progress), 96.0)
+        } else {
+            let label = if installed { "Update" } else { "Add" }
+            let look = if s.iconify.installing is .Some(_) { Look.Off } else if installed { Look.Ghost } else { Look.Normal }
+            button(mut v, p, "get", label, look, .Fixed { pt: button_w(label) }, .Install(c.prefix.clone(), c.name.clone()))
+        }
+    }
+}
+
+fn State.smart_dialog(s: State, mut v: ui.View<Msg>, p: Palette) {
+    dialog(mut v, p, "smart", "Save as Collection", 360.0) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } })
+        v.col("form", ui.Box { style: pad }) { mut v => s.field(mut v, p, "name", "Name", "Name", .SmartName, s.smart_name, .Fill, .None) }
+        buttons(mut v, p, "Cancel", .Some(("Save", if s.smart_name.value.trim().is_empty() { Look.Off } else { Look.Normal }, Msg.SaveSmart)))
+    }
+}
+
+fn State.trash_dialog(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let n = s.totals.trash
+    dialog(mut v, p, "empty", "Empty Trash?", 380.0) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 0.0 } })
+        v.col("form", ui.Box { style: pad }) { mut v => words(mut v, "text", if n == 1 { "1 icon will be deleted for good." } else { "$n icons will be deleted for good." }, BODY, false, p.muted) }
+        buttons(mut v, p, "Cancel", .Some(("Empty Trash", Look.Danger, Msg.EmptyTrash)))
+    }
+}
+
+fn State.quick_look(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let id = s.single() ?? 0
+    let .Some(t) = s.tile_of(id) else { return }
+    dialog(mut v, p, "look", t.name, 420.0) { mut v =>
+        v.col("stage", ui.Box { h: .Fixed { pt: 380.0 }, align: .Center, justify: .Center }) { mut v =>
+            if s.images.get_cloned(s.look_key(t)) is .Some(im) { v.image("icon", ui.Size { w: LOOK_SIDE, h: LOOK_SIDE }, im) }
+        }
+    }
+}
+
+const NOTE_W: f32 = 300.0
+
+/// Notes in the bottom right corner, newest last.
+fn State.note_stack(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.importing is .None && s.notes.is_empty() { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(16.0) })
+    v.row("notes-layer", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        push_w(mut v, "left")
+        v.col("stack", ui.Box { w: .Fixed { pt: NOTE_W }, h: .Fill, gap: 8.0 }) { mut v =>
+            push_h(mut v, "top")
+            if s.importing is .Some(at) {
+                v.col("importing", ui.Box { style: panel(mut v, p, 12.0), gap: 8.0 }) { mut v =>
+                    words(mut v, "title", if at.total == 0 { "Importing…" } else { "Importing ${std.num.min(at.done, at.total)} of ${at.total}" }, BODY, true, p.text)
+                    progress(mut v, p, "bar", fraction(at), NOTE_W - 26.0)
+                }
+            }
+            for n in s.notes {
+                v.row("note-${n.id}", ui.Box { style: panel(mut v, p, 12.0), gap: 8.0, align: .Center }) { mut v =>
+                    let room = NOTE_W - 26.0 - 28.0 - (if n.undo { button_w("Undo") + 8.0 } else { 0.0f32 })
+                    v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                        line(mut v, "title", n.title, room, BODY, true, p.text, .Left)
+                        if n.body is .Some(b) {
+                            let st = v.style(ui.Style { font: font(SMALL, false), color: .Some(p.muted) })
+                            v.text_box("body", b, .Fixed { pt: room }, .Hug, st)
+                        }
+                    }
+                    if n.undo { button(mut v, p, "undo", "Undo", .Normal, .Fixed { pt: button_w("Undo") }, .UndoNote(n.id)) }
+                    s.icon_button(mut v, p, "close", "close", "Close", 20.0, .DropNote(n.id))
+                }
+            }
+        }
+    }
+}

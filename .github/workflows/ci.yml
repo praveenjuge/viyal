@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,9 +17,29 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/install-blood.sh
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+
+  bundle:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/install-blood.sh
+      - run: scripts/bundle.sh "${{ github.run_number }}"
+      - name: The app starts and stays up
+        run: |
+          VIYAL_LIBRARY="$RUNNER_TEMP/Library.viyal" dist/Viyal.app/Contents/MacOS/viyal >"$RUNNER_TEMP/viyal.log" 2>&1 &
+          PID=$!
+          sleep 10
+          if ! kill -0 "$PID" 2>/dev/null; then cat "$RUNNER_TEMP/viyal.log"; exit 1; fi
+          test -f "$RUNNER_TEMP/Library.viyal/index.sqlite"
+          screencapture -x "$RUNNER_TEMP/viyal.png" || true
+          kill "$PID"
+      - uses: actions/upload-artifact@v4
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+          name: Viyal
+          path: |
+            dist/*.zip
+            ${{ runner.temp }}/viyal.png

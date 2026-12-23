@@ -1,0 +1,111 @@
+/// SVG handling for Viyal: sanitize, optimize, read facts and rasterize icons.
+///
+/// Every icon goes through `process` once on import. The original bytes are kept untouched
+/// by the caller; the optimized copy is what drag-out, copy and export use.
+namespace viyal.svg
+
+/// Largest file Viyal imports.
+pub const MAX_ICON_BYTES: u64 = 1_048_576
+
+@derive(Eq)
+pub enum SvgError {
+    NotSvg
+    TooLarge(u64)
+    Malformed(str)
+    Unsafe(str)
+    Raster(str)
+}
+
+pub fn SvgError.message(e: SvgError) -> str {
+    match e {
+        .NotSvg => "not an SVG file"
+        .TooLarge(n) => "file is $n bytes; the limit is 1 MB"
+        .Malformed(m) => "malformed SVG: $m"
+        .Unsafe(m) => "unsafe SVG content: $m"
+        .Raster(m) => "could not draw SVG: $m"
+    }
+}
+
+impl std.Show for SvgError {
+    fn show(e: Self, mut out: str) { out.push(e.message()) }
+}
+
+/// The result of running an SVG through the import pipeline.
+pub struct Processed {
+    /// Sanitized and optimized SVG text.
+    pub optimized: str
+    pub facts: SvgFacts
+}
+
+/// Sanitizes, optimizes and inspects `raw` SVG bytes.
+pub fn process(raw: [u8]) -> Processed fails { SvgError } {
+    if raw.len() > MAX_ICON_BYTES { fail .TooLarge(raw.len()) }
+    let text = text_of(raw)?
+    let root = parse(text)?
+    sanitize_tree(mut root)?
+    let facts = facts_of(root)
+    optimize_tree(mut root)
+    if !root.has_attr("viewBox") {
+        let vb = facts.view_box
+        root.set_attr("viewBox", round_numbers("${num(vb[0])} ${num(vb[1])} ${num(vb[2])} ${num(vb[3])}"))
+    }
+    Processed { optimized: write(root), facts }
+}
+
+/// `raw` as text, without a byte order mark.
+fn text_of(raw: [u8]) -> str fails { SvgError } {
+    if !std.bytes.is_valid_utf8(raw) { fail .Malformed("not UTF-8") }
+    let text = std.text.from_utf8_lossy(raw)
+    if text.starts_with("\u{feff}") { text[3..].clone() } else { text }
+}
+
+/// The shortest text that reads back as `v`, without an exponent.
+pub fn num(v: f32) -> str {
+    let out: str = ""
+    out.push_f64_trimmed(v.to_f64(), 4)
+    out
+}
+
+/// True when `bytes` look like an SVG document (after optional BOM, XML prolog and comments).
+pub fn looks_like_svg(bytes: [u8]) -> bool {
+    let n = if bytes.len() > 2048 { 2048 } else { bytes.len() }
+    std.text.from_utf8_lossy(bytes[..n]).contains("<svg")
+}
+
+const PNG_SIGNATURE: [u8; 8] = b"\x89PNG\r\n\x1a\n"
+
+/// True when `bytes` start with the PNG signature.
+pub fn looks_like_png(bytes: [u8]) -> bool { bytes.starts_with(PNG_SIGNATURE) }
+
+/// Turns a file name into an icon name: `arrow-right.svg` is `arrow right` and
+/// `ArrowRight24.svg` is `arrow right 24`.
+pub fn name_from_filename(file_name: str) -> str {
+    let stem = match (try file_name.rfind(".")) {
+        .Ok(i) => file_name[..i].clone()
+        .Err(_) => file_name.clone()
+    }
+    let out: str = ""
+    let prev: Option<std.text.Char> = .None
+    for c in stem.chars() {
+        if c == '-' || c == '_' || c == ' ' || c == '.' {
+            if !out.ends_with(" ") && !out.is_empty() { out.push(" ") }
+        } else {
+            if prev is .Some(p) {
+                let boundary = (is_lower(p) && is_upper(c)) || (is_alpha(p) && is_digit(c)) || (is_digit(p) && is_alpha(c))
+                if boundary && !out.ends_with(" ") { out.push(" ") }
+            }
+            out.push_scalar(std.text.lower_char(c))
+        }
+        prev = .Some(c)
+    }
+    let trimmed = out.trim()
+    if trimmed.is_empty() { "untitled" } else { trimmed }
+}
+
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+fn is_lower(c: std.text.Char) -> bool { c != std.text.upper_char(c) }
+
+fn is_upper(c: std.text.Char) -> bool { c != std.text.lower_char(c) }
+
+fn is_alpha(c: std.text.Char) -> bool { std.text.is_alphabetic(c) }

@@ -1,0 +1,62 @@
+/// Reversible edits. Applying a `Change` returns the change that undoes it.
+namespace viyal.core
+
+/// An icon and the set it goes to.
+@derive(Eq, Copy)
+pub struct Move {
+    pub icon: i64
+    pub set: Option<i64>
+}
+
+@derive(Eq)
+pub enum Change {
+    Trash(Vec<i64>)
+    Restore(Vec<i64>)
+    MoveSets(Vec<Move>)
+    AddTag(i64, Vec<i64>)
+    RemoveTag(i64, Vec<i64>)
+    AddToGroup(i64, Vec<i64>)
+    RemoveFromGroup(i64, Vec<i64>)
+    Rename(i64, str)
+    Notes(i64, str)
+}
+
+/// Applies the change and returns its inverse.
+pub fn Change.apply(c: Change, mut lib: Library) -> Change needs { Sqlite, std.sys.Clock } fails { Error } {
+    match c {
+        .Trash(ids) => .Restore(lib.trash(ids)?)
+        .Restore(ids) => .Trash(lib.restore(ids)?)
+        .MoveSets(moves) => .MoveSets(lib.restore_sets(moves)?)
+        .AddTag(tag, ids) => .RemoveTag(tag, lib.add_tag(tag, ids)?)
+        .RemoveTag(tag, ids) => .AddTag(tag, lib.remove_tag(tag, ids)?)
+        .AddToGroup(g, ids) => .RemoveFromGroup(g, lib.add_to_group(g, ids)?)
+        .RemoveFromGroup(g, ids) => .AddToGroup(g, lib.remove_from_group(g, ids)?)
+        .Rename(id, name) => .Rename(id, lib.rename_icon(id, name)?)
+        .Notes(id, notes) => .Notes(id, lib.set_notes(id, notes)?)
+    }
+}
+
+/// A short label for the Edit menu: "Undo Move to Trash".
+pub fn Change.label(c: Change) -> str {
+    match c {
+        .Trash(_) => "Move to Trash"
+        .Restore(_) => "Put Back"
+        .MoveSets(_) => "Move"
+        .AddTag(_, _) => "Add Tag"
+        .RemoveTag(_, _) => "Remove Tag"
+        .AddToGroup(_, _) => "Add to Group"
+        .RemoveFromGroup(_, _) => "Remove from Group"
+        .Rename(_, _) => "Rename"
+        .Notes(_, _) => "Edit Notes"
+    }
+}
+
+/// True when applying it changed nothing (all ids filtered out).
+pub fn Change.is_noop(c: Change) -> bool {
+    match c {
+        .Trash(ids) | .Restore(ids) => ids.is_empty()
+        .MoveSets(m) => m.is_empty()
+        .AddTag(_, ids) | .RemoveTag(_, ids) | .AddToGroup(_, ids) | .RemoveFromGroup(_, ids) => ids.is_empty()
+        .Rename(_, _) | .Notes(_, _) => false
+    }
+}

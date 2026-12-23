@@ -1,0 +1,304 @@
+/// The running app: the window's loop on the main thread, and the workers it hands jobs to.
+namespace viyal.app
+
+/// Pictures being painted at once.
+const PAINTING: u64 = 4
+const NOTES_TIMER: str = "notes"
+
+/// What the workers need from the system.
+pub bundle Outside = { viyal.core.Sqlite, viyal.native.Bridge, viyal.iconify.Web, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process }
+
+/// Hands an answer to the main loop and wakes it.
+fn post(done: std.sync.Channel<Reply>, move r: Reply) needs { viyal.native.Bridge } {
+    let _ = done.try_send(move r)
+    viyal.native.Bridge.wake()
+}
+
+fn library_worker(root: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Reply>)
+    needs { viyal.core.Sqlite, viyal.native.Bridge, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    match (try viyal.core.open(root)) {
+        .Err(e) => post(done, .Closed(e.message()))
+        .Ok(lib) => {
+            loop {
+                let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+                let r = run_library(job, mut lib) { move r => post(done, move r) }
+                post(done, move r)
+            }
+            lib.close()
+        }
+    }
+}
+
+fn network_worker(at: Places, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Reply>)
+    needs { viyal.native.Bridge, viyal.iconify.Web, std.sys.Fs, std.sys.Process } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        match job {
+            .CheckUpdate { manual } => post(done, .Update(UpdateNews { news: viyal.update.check(VERSION, at.updates), manual }))
+            .InstallUpdate(version) => post(done, .Update(UpdateNews { news: viyal.update.install(version, at.updates), manual: true }))
+            _ => {
+                let r = run_iconify(job, at.iconify) { move r => post(done, move r) }
+                post(done, move r)
+            }
+        }
+        post(done, .Idle)
+    }
+}
+
+fn paint_worker(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Reply>) needs { viyal.native.Bridge, std.sys.Fs } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        if job is .Paint(p) { post(done, .Painted(paint(p))) }
+    }
+}
+
+/// Handles a message, and does what the toolkit's command sink can do about its effects.
+pub fn handle(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
+    let again = m is .Refocus
+    match m {
+        .Boot => c.after(std.time.seconds(10), .CheckQuietly)
+        .CheckQuietly => c.after(std.time.seconds(600), .CheckQuietly)
+        _ => ()
+    }
+    update(mut s, move m)
+    let left: Vec<Effect> = []
+    for e in s.effects {
+        match e {
+            .Focus(f) => {
+                // The field may only just be about to appear, so ask again once it's drawn.
+                if again { c.focus(s.field_id(f)); s.want_focus = .None } else { s.want_focus = .Some(f); c.after(std.time.millis(1), .Refocus) }
+            }
+            .Blur => c.focus(ui.Id.none())
+            .Quit => c.quit()
+            _ => left.push(e.clone())
+        }
+    }
+    s.effects = move left
+}
+
+pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>, fd: i32) {
+    sh.window_with(ui.app.MAIN, "Viyal", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(1180.0, 760.0), min: .Some(ui.app.Size.new(720.0, 480.0)) }
+        theme: if s.dark { .Dark } else { .Light }
+        motion: ui.MotionPref.Instant
+        capacity: 4096
+    })
+    sh.on_close(.Close)
+    sh.on_change { info => Msg.Resized(info.w, info.h) }
+    if fd >= 0 { sh.fd(fd, .Wake) }
+    if s.next_note() is .Some(at) { sh.at(NOTES_TIMER, at, .Wake) }
+}
+
+fn State.next_note(s: State) -> Option<u64> {
+    let next: Option<u64> = .None
+    for n in s.notes { next = .Some(std.num.min(next ?? n.until, n.until)) }
+    next
+}
+
+
+/// Uploads a painted picture under its names.
+pub fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, p: Painted) needs { ui.WindowHost } {
+    if s.images.contains(p.key) { return }
+    let id: Option<ui.ImageId> = .None
+    let _ = r.with_window(ui.app.MAIN) { mut w => id = .Some(w.upload_image(p.rgba, p.width.to_u64(), p.height.to_u64())) }
+    let .Some(got) = id else { return }
+    let _ = s.images.put(p.key.clone(), got)
+    if !p.alias.is_empty() { let _ = s.images.put(p.alias.clone(), got) }
+    r.invalidate(ui.app.MAIN)
+}
+
+/// Uploads the interface's glyphs in the current look.
+pub fn upload_glyphs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    if s.images.contains(glyph_key("all", false, s.dark)) { return }
+    for (name, _) in GLYPHS {
+        for muted in [false, true] {
+            if paint_glyph(name, muted, s.dark) is .Some(p) { upload(mut r, mut s, p) }
+        }
+    }
+}
+
+/// Lets go of pictures beyond the ones kept, oldest first, but never one that's wanted now.
+fn trim(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut kept: Vec<Painted>, wanted: std.Set<str>) needs { ui.WindowHost } {
+    let i: u64 = 0
+    while kept.len() > PICTURES_KEPT && i < kept.len() {
+        if wanted.contains(kept[i].key) { i += 1; continue }
+        let key = kept[i].key.clone()
+        let alias = kept[i].alias.clone()
+        if s.images.get_cloned(key) is .Some(id) {
+            let _ = s.images.remove(key)
+            if s.images.get_cloned(alias) == .Some(id) { let _ = s.images.remove(alias) }
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) }
+        }
+        let _ = try kept.remove(i)
+    }
+}
+
+/// Where dragged-out copies live.
+fn drag_dir() -> str needs { std.sys.Env } {
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    if tmp.ends_with("/") { "${tmp}Viyal Drag" } else { "$tmp/Viyal Drag" }
+}
+
+/// Named copies of icons' files for dragging out, and the SVG text when it's just one.
+fn State.drag_files(s: State, ids: [i64]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Env } {
+    let dir = drag_dir()
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let used = std.Set.new<str>()
+    let out: Vec<str> = []
+    let text: str = ""
+    for id in ids {
+        if out.len() == 500 { break }
+        let .Some(t) = s.tile_of(id) else { continue }
+        let from = viyal.core.export_file(s.root, t.hash, t.kind)
+        let base = viyal.export.slug(t.name)
+        let name = "$base.${t.kind.ext()}"
+        let n: u64 = 2
+        while used.contains(name) {
+            name = "$base $n.${t.kind.ext()}"
+            n += 1
+        }
+        let _ = used.insert(name.clone())
+        let to = "$dir/$name"
+        // Left there by an earlier drag.
+        let _ = try std.sys.Fs.remove(to)
+        if (try std.sys.Fs.copy_file(from, to)) is .Ok(_) { out.push(to) }
+        if ids.len == 1 && t.kind == .Svg { text = (try std.sys.Fs.read_text(from)).ok() ?? "" }
+    }
+    (out, text)
+}
+
+/// Does an effect with the window, and says what came of it.
+fn perform(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, e: Effect) -> Option<Msg>
+    needs { ui.WindowHost, ui.desktop.Host, viyal.native.Bridge, std.sys.Fs, std.sys.Env } {
+    match e {
+        .Copy(text) => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } }
+        .Paste => {
+            let got: Option<str> = .None
+            let _ = r.with_window(ui.app.MAIN) { mut w => got = w.clipboard_read() }
+            if got is .Some(t) { return .Some(.Pasted(t)) }
+        }
+        .ChooseFiles => {
+            let opts = ui.desktop.OpenFileOptions { title: .Some("Import Icons"), prompt: .Some("Import"), can_choose_files: true, can_choose_directories: true, allows_multiple: true, allowed_extensions: ["svg", "png"] }
+            if (try ui.desktop.open_files(opts)) is .Ok(.Some(paths)) { return .Some(.Chosen(paths.clone())) }
+        }
+        .ChooseFolder => {
+            let opts = ui.desktop.OpenFileOptions { title: .Some("Export To"), prompt: .Some("Export"), can_choose_files: false, can_choose_directories: true, allows_multiple: false }
+            if (try ui.desktop.open_files(opts)) is .Ok(.Some(paths)) && !paths.is_empty() { return .Some(.ExportInto(paths[0].clone())) }
+        }
+        .Popup(t) => {
+            let items = s.menu_items(t)
+            let labels: Vec<str> = []
+            for i in items { labels.push(i.1.clone()) }
+            if viyal.native.popup(labels) is .Some(i) && i < items.len() { return .Some(.Picked(t, items[i].0.clone())) }
+        }
+        .DragOut(ids) => {
+            let (files, text) = s.drag_files(ids)
+            if files.is_empty() || !viyal.native.drag(files, text) { return .Some(.DragEnded(false)) }
+        }
+        .MoveWindow => viyal.native.Bridge.move_window()
+        .ZoomWindow => viyal.native.Bridge.zoom_window()
+        .Focus(_) | .Blur | .Quit => ()
+    }
+    .None
+}
+
+fn native_msg(move e: viyal.native.Event) -> Option<Msg> {
+    match move e {
+        .Menu(name) => .Some(.Do(Command.parse(name)?))
+        .Drop(paths) => .Some(.Dropped(paths))
+        .DragOver => .Some(.DragOver)
+        .DragLeave => .Some(.DragLeave)
+        .DragEnded(took) => .Some(.DragEnded(took))
+        .Look(on) => .Some(.Dark(on))
+    }
+}
+
+/// Opens the window on the library at `root` and runs until it's closed.
+pub fn run(root: str) needs { ui.WindowHost, ui.desktop.Host, std.tasks.Tasks, Outside } {
+    let library = std.sync.Channel.new<Job>(0)
+    let network = std.sync.Channel.new<Job>(0)
+    let painters = std.sync.Channel.new<Job>(0)
+    let done = std.sync.Channel.new<Reply>(0)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    let s = State.new(root)
+    s.dark = viyal.native.Bridge.is_dark() != 0
+    let at = places(root)
+    let fd = viyal.native.Bridge.wake_fd()
+    scope {
+        let lib = fork { library_worker(root, library, done) }
+        let net = fork { network_worker(at, network, done) }
+        let one = fork { paint_worker(painters, done) }
+        let two = fork { paint_worker(painters, done) }
+        let started = false
+        let asked = std.Set.new<str>()
+        let kept: Vec<Painted> = []
+        let network_busy: u64 = 0
+        let inbox: Vec<Msg> = []
+        while r.next(mut s, { s, mut sh => shell(s, mut sh, fd) }, { _w, s, mut v => s.view(mut v) }, { mut s, move m, mut c => handle(mut s, move m, mut c) }) {
+            s.now = r.now_ns()
+            if !started {
+                started = true
+                viyal.native.Bridge.attach(r.window_handle(ui.app.MAIN))
+                inbox.push(.Boot)
+            }
+            viyal.native.Bridge.wake_clear()
+            loop {
+                let .Some(e) = viyal.native.next_event() else { break }
+                if native_msg(move e) is .Some(m) { inbox.push(m) }
+            }
+            loop {
+                let got = done.try_recv()
+                let .Ok(reply) = got else { break }
+                match reply {
+                    .Painted(p) => {
+                        let _ = asked.remove(p.key)
+                        upload(mut r, mut s, p)
+                        // Only the names are needed to let go of it later.
+                        kept.push(Painted { key: p.key.clone(), alias: p.alias.clone(), width: 0, height: 0, rgba: [] })
+                    }
+                    .Idle => network_busy -= 1
+                    _ => inbox.push(.Got(reply))
+                }
+            }
+            // Effects can answer with messages, which can have effects of their own.
+            loop {
+                let todo = std.mem.replace(mut inbox, [])
+                for m in todo { let _ = r.send(mut s, ui.app.MAIN, m.clone(), { mut s, move m, mut c => handle(mut s, move m, mut c) }) }
+                let effects = std.mem.replace(mut s.effects, [])
+                for e in effects { if perform(mut r, s, e) is .Some(m) { inbox.push(m) } }
+                if inbox.is_empty() { break }
+            }
+            let notes = s.notes.len()
+            let _ = s.expire_notes()
+            if s.notes.len() != notes { r.invalidate(ui.app.MAIN) }
+            for j in std.mem.replace(mut s.jobs, []) {
+                match j.lane() {
+                    .Library => { let _ = library.try_send(j.clone()) }
+                    .Network => { network_busy += 1; let _ = network.try_send(j.clone()) }
+                    .Paint => { let _ = painters.try_send(j.clone()) }
+                }
+            }
+            upload_glyphs(mut r, mut s)
+            let wanted = std.Set.new<str>()
+            for p in s.wanted() {
+                let _ = wanted.insert(p.key.clone())
+                if asked.len() < PAINTING && !s.images.contains(p.key) && asked.insert(p.key.clone()) { let _ = painters.try_send(.Paint(p.clone())) }
+            }
+            trim(mut r, mut s, mut kept, wanted)
+        }
+        std.sync.Channel.close(library)
+        std.sync.Channel.close(network)
+        std.sync.Channel.close(painters)
+        // What was asked of the library still gets done, but a download isn't worth waiting for.
+        lib.join_ok()
+        if network_busy > 0 { std.sys.Process.exit(0) }
+        net.join_ok()
+        one.join_ok()
+        two.join_ok()
+    }
+    r.close()
+    std.sync.Channel.release(move library)
+    std.sync.Channel.release(move network)
+    std.sync.Channel.release(move painters)
+    std.sync.Channel.release(move done)
+}

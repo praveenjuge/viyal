@@ -1,0 +1,21 @@
+namespace viyal.core
+
+test "import 5000 SVGs quickly" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open("${dir.path()}/Library.viyal")?
+        let src = "${dir.path()}/src"
+        write_fixtures(src, 5000)?
+        let items = collect_paths([src])
+        let started = std.sys.Clock.now()
+        let reports: u64 = 0
+        let report = lib.add(items, Target {}) { _ => reports += 1 }?
+        assert std.sys.Clock.now() - started < 120_000_000_000
+        assert report.added == 5000
+        assert reports >= 25
+        let again = lib.add(items, Target {}) { _ => () }?
+        assert again.added == 0 && again.duplicates == 5000
+        lib.close()
+    }
+}

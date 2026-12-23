@@ -1,0 +1,348 @@
+/// A small owned XML tree: enough to sanitize, optimize and inspect icon SVGs.
+namespace viyal.svg
+
+/// One attribute; its value is stored unescaped.
+@derive(Eq)
+pub struct Attr {
+    pub key: str
+    pub value: str
+}
+
+/// One XML node: an element with its attributes in source order, or character data. Comments,
+/// processing instructions and doctypes are dropped on parse.
+@derive(Eq)
+pub struct Element {
+    pub name: str
+    pub attrs: Vec<Attr> = []
+    pub children: Vec<Element> = []
+    /// Raw, already-escaped character data; only set on a text node, whose name is empty.
+    pub text: str = ""
+}
+
+/// Elements nested deeper than this are refused, so walking a tree can't exhaust the stack.
+const MAX_DEPTH: u64 = 256
+
+pub fn Element.is_text(el: Element) -> bool { el.name.is_empty() }
+
+pub fn Element.attr(el: Element, name: str) -> Option<str> {
+    for a in el.attrs {
+        if a.key == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+pub fn Element.has_attr(el: Element, name: str) -> bool {
+    el.attrs.any { a => a.key == name }
+}
+
+pub fn Element.set_attr(mut el: Element, name: str, value: str) {
+    for a in mut el.attrs {
+        if a.key == name {
+            a.value = value.clone()
+            return
+        }
+    }
+    el.attrs.push(Attr { key: name.clone(), value: value.clone() })
+}
+
+pub fn Element.remove_attr(mut el: Element, name: str) {
+    el.attrs.retain { a => a.key != name }
+}
+
+/// Local name without any namespace prefix (`svg:path` is `path`).
+pub fn Element.local(el: Element) -> str { local_name(el.name) }
+
+pub fn local_name(name: str) -> str {
+    match (try name.rfind(":")) {
+        .Ok(i) => name[i + 1..].clone()
+        .Err(_) => name.clone()
+    }
+}
+
+struct Parser {
+    src: str
+    at: u64 = 0
+    stack: Vec<Element> = []
+    root: Option<Element> = .None
+}
+
+/// Parses `src` into its root element. Fails on malformed XML or when there is no root.
+pub fn parse(src: str) -> Element fails { SvgError } {
+    let p = Parser { src: src.clone() }
+    let n = src.len()
+    while p.at < n {
+        if src.byte(p.at) != '<' {
+            parse_text(mut p)?
+        } else if src.matches_at(p.at, "<!--") {
+            p.at = after(src, p.at + 4, "-->", "comment")?
+        } else if src.matches_at(p.at, "<![CDATA[") {
+            let end = after(src, p.at + 9, "]]>", "CDATA section")?
+            push_text(mut p, escape_text(src[p.at + 9..end - 3].clone()))
+            p.at = end
+        } else if src.matches_at(p.at, "<!") {
+            parse_doctype(mut p)?
+        } else if src.matches_at(p.at, "<?") {
+            p.at = after(src, p.at + 2, "?>", "processing instruction")?
+        } else if src.matches_at(p.at, "</") {
+            parse_end(mut p)?
+        } else {
+            parse_start(mut p)?
+        }
+    }
+    if p.stack.len() > 0 { fail .Malformed("unclosed element") }
+    let root = std.mem.take(mut p.root)
+    match move root {
+        .Some(el) => el
+        .None => fail .NotSvg
+    }
+}
+
+/// The offset just past the next `mark`.
+fn after(src: str, from: u64, mark: str, what: str) -> u64 fails { SvgError } {
+    match (try src.find_from(mark, from)) {
+        .Ok(i) => i + mark.len()
+        .Err(_) => fail .Malformed("unclosed $what")
+    }
+}
+
+/// Copies character data, refusing any entity that isn't predefined or a character reference.
+fn parse_text(mut p: Parser) fails { SvgError } {
+    let start = p.at
+    while p.at < p.src.len() && p.src.byte(p.at) != '<' {
+        if p.src.byte(p.at) == '&' {
+            let end = after(p.src, p.at + 1, ";", "entity")?
+            let name = p.src[p.at + 1..end - 1]
+            if !(is_predefined(name) || name.starts_with("#")) { fail .Unsafe("entity &$name;") }
+            p.at = end
+        } else {
+            p.at += 1
+        }
+    }
+    let text = p.src[start..p.at].clone()
+    push_text(mut p, text)
+}
+
+fn is_predefined(name: str) -> bool {
+    name == "lt" || name == "gt" || name == "amp" || name == "apos" || name == "quot"
+}
+
+/// Skips `<!DOCTYPE ...>` with its internal subset, refusing entity declarations.
+fn parse_doctype(mut p: Parser) fails { SvgError } {
+    let start = p.at
+    let depth: u64 = 0
+    let quote: u8 = 0
+    while p.at < p.src.len() {
+        let c = p.src.byte(p.at)
+        p.at += 1
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == '<' || c == '[' {
+            depth += 1
+        } else if c == ']' {
+            if depth > 0 { depth -= 1 }
+        } else if c == '>' {
+            if depth <= 1 {
+                if p.src[start..p.at].contains("<!ENTITY") { fail .Unsafe("DTD entity declarations") }
+                return
+            }
+            depth -= 1
+        }
+    }
+    if p.src[start..].contains("<!ENTITY") { fail .Unsafe("DTD entity declarations") }
+    fail .Malformed("unclosed doctype")
+}
+
+fn parse_end(mut p: Parser) fails { SvgError } {
+    let end = after(p.src, p.at + 2, ">", "end tag")?
+    let name = p.src[p.at + 2..end - 1].trim()
+    p.at = end
+    let el = match (try p.stack.pop()) {
+        .Ok(el) => el
+        .Err(_) => fail .Malformed("unbalanced end tag")
+    }
+    if el.name != name { fail .Malformed("expected </${el.name}>, found </$name>") }
+    push_child(mut p, move el)?
+}
+
+fn parse_start(mut p: Parser) fails { SvgError } {
+    p.at += 1
+    let name = take_name(mut p).clone()
+    if name.is_empty() { fail .Malformed("an element has no name") }
+    let el = Element { name }
+    loop {
+        skip_space(mut p)
+        if p.at >= p.src.len() { fail .Malformed("unclosed tag") }
+        let c = p.src.byte(p.at)
+        if c == '>' {
+            p.at += 1
+            if p.stack.len() >= MAX_DEPTH { fail .Malformed("elements are nested too deeply") }
+            p.stack.push(move el)
+            return
+        }
+        if c == '/' {
+            if !p.src.matches_at(p.at, "/>") { fail .Malformed("stray / in a tag") }
+            p.at += 2
+            push_child(mut p, move el)?
+            return
+        }
+        let key = take_name(mut p).clone()
+        if key.is_empty() { fail .Malformed("an attribute has no name") }
+        skip_space(mut p)
+        if p.at >= p.src.len() || p.src.byte(p.at) != '=' { fail .Malformed("attribute $key has no value") }
+        p.at += 1
+        skip_space(mut p)
+        if p.at >= p.src.len() { fail .Malformed("unclosed tag") }
+        let quote = p.src.byte(p.at)
+        if quote != '"' && quote != '\'' { fail .Malformed("attribute $key is not quoted") }
+        let from = p.at + 1
+        let mark = if quote == '"' { "\"" } else { "'" }
+        p.at = after(p.src, from, mark, "attribute value")?
+        if el.has_attr(key) { fail .Malformed("attribute $key appears twice") }
+        let value = unescape(p.src[from..p.at - 1])?
+        el.attrs.push(Attr { key, value })
+    }
+}
+
+fn take_name(mut p: Parser) -> str {
+    let start = p.at
+    while p.at < p.src.len() {
+        let c = p.src.byte(p.at)
+        if std.text.is_ascii_space(c) || c == '>' || c == '/' || c == '=' || c == '<' || c == '"' || c == '\'' { break }
+        p.at += 1
+    }
+    p.src[start..p.at].clone()
+}
+
+fn skip_space(mut p: Parser) {
+    while p.at < p.src.len() && std.text.is_ascii_space(p.src.byte(p.at)) { p.at += 1 }
+}
+
+/// Resolves entities and turns line breaks and tabs into spaces, as XML asks of attributes.
+fn unescape(raw: str) -> str fails { SvgError } {
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == '\n' || c == '\r' || c == '\t' {
+            out.push(raw[from..i])
+            out.push(" ")
+            i += 1
+            from = i
+        } else if c == '&' {
+            out.push(raw[from..i])
+            let end = after(raw, i + 1, ";", "entity")?
+            let name = raw[i + 1..end - 1]
+            push_entity(mut out, name)?
+            i = end
+            from = end
+        } else {
+            i += 1
+        }
+    }
+    out.push(raw[from..])
+    out
+}
+
+fn push_entity(mut out: str, name: str) fails { SvgError } {
+    if name == "lt" { out.push("<") }
+    else if name == "gt" { out.push(">") }
+    else if name == "amp" { out.push("&") }
+    else if name == "apos" { out.push("'") }
+    else if name == "quot" { out.push("\"") }
+    else if name.starts_with("#") {
+        let .Some(cp) = char_ref(name[1..]) else { fail .Malformed("bad character reference &$name;") }
+        out.push_scalar(cp)
+    } else { fail .Malformed("unknown entity &$name;") }
+}
+
+/// The scalar value of `x41` or `65`.
+fn char_ref(digits: str) -> Option<u32> {
+    let hex = digits.starts_with("x")
+    let body = if hex { digits[1..].clone() } else { digits.clone() }
+    if body.is_empty() || body.len() > 7 { return .None }
+    let n: u32 = 0
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' }
+            else if hex && c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if hex && c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else { return .None }
+        let base: u32 = if hex { 16 } else { 10 }
+        n = n * base + d.to_u32()
+    }
+    if n == 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) { return .None }
+    .Some(n)
+}
+
+/// Appends text to the open element, merging with text right before it.
+fn push_text(mut p: Parser, text: str) {
+    if text.is_empty() || p.stack.len() == 0 { return }
+    let top = p.stack.len() - 1
+    append_text(mut p.stack[top], text)
+}
+
+fn append_text(mut parent: Element, text: str) {
+    let n = parent.children.len()
+    if n > 0 && parent.children[n - 1].is_text() {
+        parent.children[n - 1].text.push(text)
+    } else {
+        parent.children.push(Element { name: "", text: text.clone() })
+    }
+}
+
+fn push_child(mut p: Parser, move el: Element) fails { SvgError } {
+    let depth = p.stack.len()
+    if depth > 0 {
+        p.stack[depth - 1].children.push(move el)
+        return
+    }
+    if p.root is .Some(_) { fail .Malformed("more than one root element") }
+    p.root = .Some(move el)
+}
+
+/// Serializes `el` compactly, with no added whitespace.
+pub fn write(el: Element) -> str {
+    let out = std.text.with_capacity(512)
+    write_into(el, mut out)
+    out
+}
+
+fn write_into(el: Element, mut out: str) {
+    write_open(el, mut out)
+    if el.children.is_empty() {
+        out.push("/>")
+        return
+    }
+    out.push(">")
+    for child in el.children {
+        if child.is_text() { out.push(child.text) } else { write_into(child, mut out) }
+    }
+    out.push("</")
+    out.push(el.name)
+    out.push(">")
+}
+
+/// `<name a="b"`, without the closing bracket.
+fn write_open(el: Element, mut out: str) {
+    out.push("<")
+    out.push(el.name)
+    for a in el.attrs {
+        out.push(" ")
+        out.push(a.key)
+        out.push("=\"")
+        out.push(escape_attr(a.value))
+        out.push("\"")
+    }
+}
+
+pub fn escape_attr(v: str) -> str {
+    let out = v.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+    out.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+}
+
+pub fn escape_text(v: str) -> str {
+    v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}

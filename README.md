@@ -23,8 +23,12 @@ Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). 
 
 ## Build
 
+Install [Blood](https://blood-lang.org) and Xcode's command line tools, then:
+
 ```sh
-cargo run -p viyal-app
+blood run viyal.main
 ```
 
-Built in Rust with [Rune](https://github.com/anomalyco/rune). MIT licensed.
+`blood test` runs the tests, and `scripts/bundle.sh` makes `dist/Viyal.app`.
+
+Built in [Blood](https://blood-lang.org). MIT licensed.

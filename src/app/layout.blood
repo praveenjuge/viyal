@@ -1,0 +1,129 @@
+/// Where things go: the panes, and the grid's rows and columns. Plain arithmetic, so the views,
+/// the mouse and the thumbnail painter all agree.
+namespace viyal.app
+
+pub const BAR_H: f32 = 48.0
+pub const MARGIN: f32 = 8.0
+pub const GRID_PAD: f32 = 16.0
+pub const GRID_GAP: f32 = 4.0
+const LABEL_H: f32 = 28.0
+
+/// The card the grid sits in.
+@derive(Copy, Eq)
+pub struct Card {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn State.card(s: State) -> Card {
+    let left: f32 = if s.sidebar_open { s.sidebar_w } else { MARGIN }
+    let right: f32 = if s.inspector_open { s.inspector_w } else { MARGIN }
+    Card { x: left, y: BAR_H, w: std.num.max(s.width - left - right, 120.0), h: std.num.max(s.height - BAR_H - MARGIN, 80.0) }
+}
+
+/// A tile's least width and its height at zoom `z` (the icon's side in points).
+pub fn cell_size(z: f32) -> (f32, f32) { (std.num.max(z + 28.0, 76.0), z + 20.0 + LABEL_H) }
+
+/// The grid at the current size and zoom.
+@derive(Copy, Eq)
+pub struct Grid {
+    pub cols: u64
+    pub rows: u64
+    pub cell_w: f32
+    pub cell_h: f32
+    /// The visible height inside the card's border.
+    pub view_h: f32
+    pub content_h: f32
+}
+
+pub fn State.grid(s: State) -> Grid {
+    let (least, h) = cell_size(s.zoom)
+    let card = s.card()
+    let inner = std.num.max(card.w - 2.0 - 2.0 * GRID_PAD, least)
+    let cols = std.num.max(((inner + GRID_GAP) / (least + GRID_GAP)).floor(), 1.0)
+    // Tiles stretch so each row fills the width.
+    let w = std.num.max(((inner - GRID_GAP * (cols - 1.0)) / cols).floor(), least)
+    let n = cols.to_u64()
+    let rows = (s.tiles.len() + n - 1) / n
+    let content = if rows == 0 { 0.0f32 } else { 2.0 * GRID_PAD + rows.to_f32() * (h + GRID_GAP) - GRID_GAP }
+    Grid { cols: n, rows, cell_w: w, cell_h: h, view_h: card.h - 2.0, content_h: content }
+}
+
+pub fn Grid.pitch(g: Grid) -> f32 { g.cell_h + GRID_GAP }
+
+pub fn Grid.max_scroll(g: Grid) -> f32 { std.num.max(g.content_h - g.view_h, 0.0) }
+
+/// The rows on screen when scrolled to `y`, end exclusive.
+pub fn Grid.visible(g: Grid, y: f32) -> (u64, u64) {
+    if g.rows == 0 { return (0, 0) }
+    let first = std.num.max((y - GRID_PAD) / g.pitch(), 0.0).floor().to_u64()
+    let last = std.num.max((y + g.view_h - GRID_PAD) / g.pitch(), 0.0).floor().to_u64() + 1
+    (std.num.min(first, g.rows - 1), std.num.min(last, g.rows))
+}
+
+pub fn State.clamp_scroll(mut s: State) {
+    let most = s.grid().max_scroll()
+    s.scroll = std.num.clamp(s.scroll, 0.0, most)
+}
+
+/// Scrolls just far enough to show tile `i`.
+pub fn State.reveal(mut s: State, i: u64) {
+    let g = s.grid()
+    let top = GRID_PAD + (i / g.cols).to_f32() * g.pitch()
+    if top - GRID_PAD < s.scroll { s.scroll = top - GRID_PAD }
+    if top + g.cell_h + GRID_PAD > s.scroll + g.view_h { s.scroll = top + g.cell_h + GRID_PAD - g.view_h }
+    s.clamp_scroll()
+}
+
+/// The tile under a point inside the card's border, if there is one.
+pub fn State.tile_at(s: State, x: f32, y: f32) -> Option<u64> {
+    let g = s.grid()
+    let gx = x - GRID_PAD
+    let gy = y + s.scroll - GRID_PAD
+    if gx < 0.0 || gy < 0.0 || y < 0.0 || y > g.view_h { return .None }
+    let col = (gx / (g.cell_w + GRID_GAP)).floor()
+    let row = (gy / g.pitch()).floor()
+    if gx - col * (g.cell_w + GRID_GAP) > g.cell_w || gy - row * g.pitch() > g.cell_h { return .None }
+    if col.to_u64() >= g.cols { return .None }
+    let i = row.to_u64() * g.cols + col.to_u64()
+    if i < s.tiles.len() { .Some(i) } else { .None }
+}
+
+/// Rough advance of `c` in ems; the system font's shapes are close enough to these to decide
+/// where a label needs its "…".
+fn advance(c: std.text.Char) -> f32 {
+    if c > 0x2e80 { return 1.02 }
+    if c >= 0x80 { return if c == ELLIPSIS { 0.9 } else { 0.6 } }
+    let n: u32 = c
+    let b = n.to_u8()
+    match b {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.29
+        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | ' ' | '/' => 0.38
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.9
+        _ => if b >= 'A' && b <= 'Z' { 0.71 } else if b >= '0' && b <= '9' { 0.64 } else { 0.58 }
+    }
+}
+
+const ELLIPSIS: std.text.Char = 0x2026
+
+pub fn text_width(text: str, pt: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in text.chars() { w += advance(c) }
+    w * pt
+}
+
+/// `text`, cut with "…" when it's wider than `width` at `pt`.
+pub fn fit(text: str, width: f32, pt: f32) -> str {
+    if text_width(text, pt) <= width { return text.clone() }
+    let room = width - advance(ELLIPSIS) * pt
+    let out: str = ""
+    let w: f32 = 0.0
+    for c in text.chars() {
+        w += advance(c) * pt
+        if w > room { break }
+        out.push_scalar(c)
+    }
+    "${out.trim()}…"
+}

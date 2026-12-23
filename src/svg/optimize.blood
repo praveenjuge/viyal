@@ -1,0 +1,229 @@
+/// A small, conservative SVG optimizer: strips editor cruft and rounds numbers. It never
+/// rewrites path geometry beyond number precision, so output renders like the input.
+namespace viyal.svg
+
+/// Decimal places kept for numbers in geometry attributes.
+const PRECISION: u8 = 3
+
+/// Namespace prefixes written by editors.
+const EDITOR_PREFIXES: [str; 13] = ["sodipodi", "inkscape", "sketch", "figma", "serif", "adobe", "i", "x", "graph", "a", "dc", "cc", "rdf"]
+
+/// Attributes that never change rendering.
+const DROP_ATTRS: [str; 6] = ["version", "xml:space", "enable-background", "data-name", "baseProfile", "xmlns:svg"]
+
+/// Attributes whose numbers get rounded.
+const NUMERIC_ATTRS: [str; 22] = [
+    "points", "transform", "viewBox", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width", "height",
+    "stroke-width", "offset", "gradientTransform", "patternTransform", "fx", "fy",
+]
+
+fn one_of(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+/// What the document refers to.
+struct Refs {
+    ids: Set<str>
+    /// A `<style>` block can name any id, so every id is kept.
+    all: bool = false
+    xlink: bool = false
+}
+
+pub fn optimize_tree(mut root: Element) {
+    let refs = Refs { ids: [] }
+    collect_refs(root, mut refs)
+    clean(mut root, refs, true)
+    if refs.xlink {
+        if !root.has_attr("xmlns:xlink") { root.set_attr("xmlns:xlink", "http://www.w3.org/1999/xlink") }
+    } else {
+        root.remove_attr("xmlns:xlink")
+    }
+    if !root.has_attr("xmlns") {
+        let _ = try root.attrs.insert(0, Attr { key: "xmlns", value: "http://www.w3.org/2000/svg" })
+    }
+}
+
+fn collect_refs(el: Element, mut refs: Refs) {
+    for a in el.attrs {
+        if a.key.starts_with("xlink:") { refs.xlink = true }
+        let v = a.value.trim()
+        if local_name(a.key) == "href" && v.starts_with("#") { refs.ids.insert(v[1..].clone()) }
+        for id in url_ids(a.value) { refs.ids.insert(id.clone()) }
+    }
+    if el.local() == "style" { refs.all = true }
+    for child in el.children {
+        collect_refs(child, mut refs)
+    }
+}
+
+/// Every id named by `url(#id)` in `v`.
+fn url_ids(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while (try v.find_from("url(", at)) is .Ok(i) {
+        at = i + 4
+        let j = v.skip_bytes(at) { c => c == '\'' || c == '"' || c == ' ' }
+        if j < v.len() && v.byte(j) == '#' {
+            let end = v.skip_bytes(j + 1) { c => c != ')' && c != '\'' && c != '"' && c != ' ' }
+            out.push(v[j + 1..end].clone())
+        }
+    }
+    out
+}
+
+fn is_editor(name: str) -> bool {
+    if (try name.find(":")) is .Ok(i) {
+        if one_of(EDITOR_PREFIXES, name[..i]) { return true }
+        return name[..i] == "xmlns" && name[i + 1..] != "xlink"
+    }
+    false
+}
+
+fn clean(mut el: Element, refs: Refs, is_root: bool) {
+    el.attrs.retain { a => keeps(a, refs) }
+    // A root `x`/`y` means nothing once there is a viewBox.
+    if is_root && el.has_attr("viewBox") {
+        el.remove_attr("x")
+        el.remove_attr("y")
+    }
+    for a in mut el.attrs {
+        if a.key == "d" {
+            a.value = round_with(a.value, true)
+        } else if one_of(NUMERIC_ATTRS, a.key) {
+            a.value = round_numbers(a.value)
+        } else if a.key == "style" {
+            a.value = std.text.join(a.value.split_whitespace(), " ")
+        }
+    }
+    let name = el.local()
+    let keeps_text = name == "text" || name == "tspan" || name == "textPath" || name == "style"
+    let children = std.mem.take(mut el.children)
+    for child in move children {
+        let c = child
+        if c.is_text() {
+            if keeps_text && !c.text.trim().is_empty() { el.children.push(move c) }
+            continue
+        }
+        let local = c.local()
+        if local == "metadata" || local == "title" || local == "desc" || is_editor(c.name) { continue }
+        clean(mut c, refs, false)
+        if (local == "g" || local == "defs") && c.children.is_empty() { continue }
+        if local == "g" && c.attrs.is_empty() {
+            // Hoist the children of attribute-less groups into this element.
+            el.children.append_move(std.mem.take(mut c.children))
+        } else {
+            el.children.push(move c)
+        }
+    }
+}
+
+fn keeps(a: Attr, refs: Refs) -> bool {
+    if is_editor(a.key) || one_of(DROP_ATTRS, a.key) { return false }
+    if a.key == "id" && !refs.all && !refs.ids.contains(a.value) { return false }
+    !(a.key == "transform" && is_identity_transform(a.value))
+}
+
+fn is_identity_transform(v: str) -> bool {
+    let c = without_space(v)
+    c == "" || c == "translate(0)" || c == "translate(0,0)" || c == "scale(1)" || c == "scale(1,1)" || c == "rotate(0)"
+        || c == "matrix(1,0,0,1,0,0)" || std.text.join(v.split_whitespace(), " ") == "matrix(1 0 0 1 0 0)"
+}
+
+fn digit_at(v: str, i: u64) -> bool { i < v.len() && std.text.is_ascii_digit(v.byte(i)) }
+
+fn ends_in_number(out: str, n: u64) -> bool {
+    n > 0 && (std.text.is_ascii_digit(out.byte(n - 1)) || out.byte(n - 1) == '.')
+}
+
+/// The end of the number at `start`: sign, digits, one point and an exponent.
+fn number_end(v: str, start: u64) -> u64 {
+    let i = start
+    if v.byte(i) == '-' || v.byte(i) == '+' { i += 1 }
+    let seen_dot = false
+    while i < v.len() && (digit_at(v, i) || (v.byte(i) == '.' && !seen_dot)) {
+        if v.byte(i) == '.' { seen_dot = true }
+        i += 1
+    }
+    if i < v.len() && (v.byte(i) == 'e' || v.byte(i) == 'E') {
+        let j = i + 1
+        if j < v.len() && (v.byte(j) == '-' || v.byte(j) == '+') { j += 1 }
+        if digit_at(v, j) {
+            i = j
+            while digit_at(v, i) { i += 1 }
+        }
+    }
+    i
+}
+
+/// Rounds every decimal number in `v` to three places and trims trailing zeros, keeping
+/// separators so path data parses the same.
+pub fn round_numbers(v: str) -> str { round_with(v, false) }
+
+/// `keep_tiny` leaves numbers that would become zero alone: a full circle is often drawn as an
+/// arc that ends a hair away from its start, and closing that gap would erase it.
+fn round_with(v: str, keep_tiny: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(v.len())
+    let gap = true
+    let i: u64 = 0
+    while i < v.len() {
+        let c = v.byte(i)
+        let starts_number = std.text.is_ascii_digit(c)
+            || (c == '.' && digit_at(v, i + 1))
+            || ((c == '-' || c == '+') && (digit_at(v, i + 1) || (i + 1 < v.len() && v.byte(i + 1) == '.')))
+        let n = out.len()
+        if !starts_number {
+            if std.text.is_ascii_space(c) || c == ',' {
+                if !gap {
+                    out.push_byte(' ')
+                    gap = true
+                }
+            } else {
+                // Drop a separator right before a command letter or paren: `M 1 2 L` is `M1 2L`.
+                let joins = std.text.is_ascii_alpha(c) || c == ')' || c == '('
+                if gap && n > 0 && out.byte(n - 1) == ' ' && joins { out.truncate(n - 1) }
+                out.push_byte(c)
+                gap = std.text.is_ascii_alpha(c) || c == '('
+            }
+            i += 1
+            continue
+        }
+        let end = number_end(v, i)
+        let text = format_number(v[i..end].clone(), keep_tiny)
+        i = end
+        let negative = text.starts_with("-")
+        // A negative number separates itself; anything else needs a gap after a number.
+        if !negative && !gap && number_before(out, n) { out.push_byte(' ') }
+        if negative && n > 1 && out.byte(n - 1) == ' ' && number_before(out, n - 1) { out.truncate(n - 1) }
+        out.push_str(text)
+        // `1.0` before `.5` would otherwise merge into `1.5`.
+        gap = !text.contains(".") && i < v.len() && v.byte(i) == '.'
+        if gap { out.push_byte(' ') }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim_end()
+}
+
+fn number_before(out: std.bytes.Bytes, n: u64) -> bool {
+    n > 0 && (std.text.is_ascii_digit(out.byte(n - 1)) || out.byte(n - 1) == '.')
+}
+
+fn format_number(token: str, keep_tiny: bool) -> str {
+    let .Some(n) = parse_f64(token) else { return token.clone() }
+    let s: str = ""
+    s.push_f64_trimmed(n, PRECISION)
+    if s == "-0" { s = "0" }
+    if keep_tiny && s == "0" && n != 0.0 { return token.clone() }
+    // Keep the shorter of the two spellings.
+    if s.len() <= token.len() { s } else { token.clone() }
+}
+
+/// Reads a finite decimal number that fills all of `s`.
+pub fn parse_f64(s: str) -> Option<f64> {
+    let body = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    match (try std.num.parse_f64(body)) {
+        .Ok(n) => if n.is_finite() { .Some(n) } else { .None }
+        .Err(_) => .None
+    }
+}

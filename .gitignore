@@ -1,4 +1,4 @@
-/target
+/.blood
 /dist
 .DS_Store
 *.p12

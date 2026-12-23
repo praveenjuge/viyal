@@ -1,0 +1,40 @@
+/// HTTPS through the `curl` that ships with macOS, so TLS and certificates are the system's own.
+namespace viyal.iconify
+
+const USER_AGENT: str = "Viyal (https://github.com/praveenjuge/viyal)"
+/// The most a reply may hold.
+const MAX_REPLY: u64 = 64 * 1024 * 1024
+
+pub shareable service Web {
+    /// The body of `url`, or why it couldn't be had.
+    fn get(url: str) -> str fails { Error };
+    /// Saves `url` to `path`, up to `max_bytes`.
+    fn download(url: str, path: str, max_bytes: u64) fails { Error };
+}
+
+fn curl(url: str, more: [str], max_bytes: u64, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Error } {
+    if !url.starts_with("https://") && !url.starts_with("http://") { fail .Http("$url isn't a web address") }
+    let argv: Vec<str> = [
+        "/usr/bin/curl", "-q", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5", "--compressed"
+        "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "$max_bytes", "--user-agent", USER_AGENT.clone()
+    ]
+    // Nothing may step down from https to http.
+    if url.starts_with("https://") { argv.append_move(["--proto-redir", "=https"]) }
+    argv.append_move(more.to_vec())
+    argv.append_move(["--", url.clone()])
+    match (try std.sys.Process.run_status(std.sys.argv_command(argv))) {
+        .Ok(out) => {
+            if out.status != std.sys.Exit.Code(0) { fail .Http(out.stderr.trim().clone()) }
+            out.clone()
+        }
+        .Err(e) => fail .Http("$e")
+    }
+}
+
+pub layer Web.Curl: Web needs { std.sys.Process } {
+    fn get(url: str) -> str fails { Error } { curl(url, [], MAX_REPLY, 60)?.stdout.clone() }
+
+    fn download(url: str, path: str, max_bytes: u64) fails { Error } {
+        let _ = curl(url, ["--output", path.clone()], max_bytes, 900)?
+    }
+}

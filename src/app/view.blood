@@ -1,0 +1,114 @@
+/// The window: the title band over the sidebar, grid and inspector, plus what floats above them.
+namespace viyal.app
+
+/// A strip between two panes that drags to resize them.
+fn State.divider(s: State, mut v: ui.View<Msg>, p: Palette, key: str, which: Pane) {
+    let x: f32 = match which {
+        .Sidebar => s.sidebar_w - 3.0
+        .Inspector => s.width - s.inspector_w - 3.0
+    }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: x, top: BAR_H, right: 0.0, bottom: 0.0 } })
+    v.row(key, ui.Box { style: pad, w: .Hug, h: .Fill }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(p.clear) })
+        v.rect("grip", ui.Box { style: clear, w: .Fixed { pt: 6.0 }, h: .Fill })
+        v.on_drag { ev => if ev.kind is .Move { .Some(Msg.PaneGrab(which, ev.x)) } else { .None } }
+        v.decorative()
+    }
+}
+
+/// Moves over parts of the window that take no drops.
+fn State.root_input(s: State, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    if s.drag_over && ev.kind is .Move && s.drop_target is .Some(_) { .Send(.DragHover(.None)) } else { .Pass }
+}
+
+pub fn State.view(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    s.keys(mut v)
+    let page = v.style(ui.Style { bg: .Some(p.page), transition: .Snap })
+    v.stack("root", ui.Box { style: page, w: .Fill, h: .Fill }) { mut v =>
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            s.toolbar(mut v, p)
+            v.row("panes", ui.Box { h: .Fill }) { mut v =>
+                if s.sidebar_open { s.sidebar(mut v, p) } else { gap_w(mut v, "left", MARGIN) }
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: MARGIN } })
+                v.col("center", ui.Box { style: pad, h: .Fill }) { mut v => s.grid_view(mut v, p) }
+                if s.inspector_open { s.inspector(mut v, p) } else { gap_w(mut v, "right", MARGIN) }
+            }
+        }
+        if s.sidebar_open { s.divider(mut v, p, "sidebar-grip", .Sidebar) }
+        if s.inspector_open { s.divider(mut v, p, "inspector-grip", .Inspector) }
+        if s.filter_open { s.filter_popover(mut v, p) }
+        s.dialogs(mut v, p)
+    }
+    v.on_input { move ev => s.root_input(move ev) }
+}
+
+/// The path to a field, for giving it the keyboard.
+pub fn State.field_id(s: State, f: Field) -> ui.Id {
+    let root = ui.key("root")
+    let panes = root.child("main").child("panes")
+    let form = root.child("modal").child("center").child("middle")
+    let body = panes.child("inspector").child("body")
+    let field = match f {
+        .Search => root.child("main").child("bar").child("tools").child("search")
+        .Rename => {
+            let list = panes.child("sidebar").child("list")
+            let row = match s.renaming ?? Target.All {
+                .Set(id) => list.child("set-$id")
+                .Group(id) => list.child("group-$id")
+                .Tag(id) => list.child("tag-$id")
+                .Smart(id) => list.child("smart-$id")
+                _ => list
+            }
+            row.child("edit").child("rename")
+        }
+        .Name => body.child("name")
+        .Tag => body.child("tags").child("add")
+        .Note => return body.child("notes").child("lines").child("line-${s.note_line}")
+        .ExportSize => form.child("export").child("form").child("row-size").child("size")
+        .ExportColor => form.child("export").child("form").child("row-color").child("color")
+        .ExportPattern => form.child("export").child("form").child("row-pattern").child("pattern")
+        .IconifySearch => form.child("iconify").child("find").child("search")
+        .SmartName => form.child("smart").child("form").child("name")
+    }
+    field.child("input")
+}
+
+/// Keys nothing focused took: grid navigation and the app's shortcuts.
+fn State.keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    if s.modal is .Some(m) {
+        if m is .QuickLook { v.key(.Space, none, .Look) }
+        return
+    }
+    v.key(.Char { ch: 'f' }, cmd, .Do(.Find))
+    v.key(.Char { ch: 'e' }, cmd, .Do(.Export))
+    v.key(.Char { ch: 'i' }, cmd, .Do(.ToggleInspector))
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true, ctrl: true }, .Do(.ToggleSidebar))
+    v.key(.Char { ch: 'o' }, cmd, .Do(.Import))
+    v.key(.Char { ch: 'o' }, both, .Do(.BrowseIconify))
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, opt: true }, .Do(.NewGroup))
+    v.key(.Char { ch: '=' }, cmd, .Do(.ZoomIn))
+    v.key(.Char { ch: '=' }, both, .Do(.ZoomIn))
+    v.key(.Char { ch: '-' }, cmd, .Do(.ZoomOut))
+    // Text fields keep the rest.
+    if s.typing() { return }
+    let shift = ui.Mods { shift: true }
+    let steps: [(ui.KeyIn, Step); 6] = [(.Left, .Left), (.Right, .Right), (.Up, .Up), (.Down, .Down), (.Home, .Home), (.End, .End)]
+    for (key, step) in steps {
+        v.key(key, none, .Step(step, false))
+        v.key(key, shift, .Step(step, true))
+    }
+    v.key(.Escape, none, .Escape)
+    if s.single() is .Some(_) { v.key(.Space, none, .Look) }
+    v.key(.Backspace, cmd, .Do(.TrashSelected))
+    v.key(.Delete, cmd, .Do(.TrashSelected))
+    v.key(.Char { ch: 'c' }, cmd, .Do(.CopySvg))
+    v.key(.Char { ch: 'c' }, both, .Do(.CopyJsx))
+    v.key(.Char { ch: 'v' }, cmd, .Do(.Paste))
+    v.key(.Char { ch: 'a' }, cmd, .Do(.SelectAll))
+    v.key(.Char { ch: 'z' }, cmd, .Do(.Undo))
+    v.key(.Char { ch: 'z' }, both, .Do(.Redo))
+}

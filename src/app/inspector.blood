@@ -1,0 +1,218 @@
+/// The right pane: a big preview of the selected icon, what it is, and its name, tags and notes.
+namespace viyal.app
+
+const STAGE_H: f32 = 200.0
+const NOTE_H: f32 = 20.0
+
+fn size_text(n: i64) -> str {
+    if n < 1024 { return "$n B" }
+    let out: str = ""
+    out.push_f64(n.to_f64() / 1024.0, 1)
+    "$out KB"
+}
+
+fn titled(word: str) -> str { if word.is_empty() { "" } else { "${word[..1].upper()}${word[1..]}" } }
+
+/// The inspector's inner width.
+fn State.pane_w(s: State) -> f32 { s.inspector_w - 32.0 }
+
+fn State.fact(s: State, mut v: ui.View<Msg>, p: Palette, label: str, value: str) {
+    let w = s.pane_w()
+    let left = text_width(label, SMALL).ceil() + 12.0
+    v.row("fact-$label", ui.Box { justify: .SpaceBetween }) { mut v =>
+        words(mut v, "label", label, SMALL, false, p.muted)
+        line(mut v, "value", value, w - left, SMALL, false, p.text, .Right)
+    }
+}
+
+pub fn State.inspector(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 16.0 } })
+    v.col("inspector", ui.Box { w: .Fixed { pt: s.inspector_w }, h: .Fill }) { mut v =>
+        let n = s.selected.len()
+        if n == 0 {
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => words(mut v, "text", "No Selection", SMALL, false, p.faint) }
+        } else {
+            v.scroll("body", ui.Box { style: pad, h: .Fill, gap: 14.0 }) { mut v =>
+                if n > 1 { s.many(mut v, p, n) } else if s.detail is .Some(d) { s.one(mut v, p, d) }
+            }
+        }
+    }
+}
+
+fn State.stage(s: State, mut v: ui.View<Msg>, p: Palette, d: Detail) {
+    let bg = match s.preview_bg {
+        .Light => rgb(0xffffff, 1.0)
+        .Dark => rgb(0x1c1c1e, 1.0)
+        .Checker => p.page
+    }
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(bg), border_w: 1.0, border: .Some(p.line), clip_children: true, transition: .Snap })
+    v.stack("stage", ui.Box { style: st, h: .Fixed { pt: STAGE_H } }) { mut v =>
+        if s.preview_bg is .Checker {
+            v.col("checker", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                let square = v.style(ui.Style { bg: .Some(p.track) })
+                let cols = (s.pane_w() / 16.0).ceil().to_u64()
+                for r in 0..13u64 {
+                    v.row("r$r", ui.Box { h: .Fixed { pt: 16.0 } }) { mut v =>
+                        for c in 0..cols {
+                            if (r + c) % 2 == 0 { v.rect("c$c", ui.Box { style: square, w: .Fixed { pt: 16.0 }, h: .Fill }) } else { gap_w(mut v, "c$c", 16.0) }
+                        }
+                    }
+                }
+            }
+        }
+        v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if s.tile_of(d.icon.id) is .Some(t) && s.images.get_cloned(s.preview_key(t)) is .Some(id) {
+                v.image("icon", ui.Size { w: PREVIEW_SIDE, h: PREVIEW_SIDE }, id)
+                v.describe(0, d.icon.name)
+            }
+        }
+    }
+}
+
+fn State.one(s: State, mut v: ui.View<Msg>, p: Palette, d: Detail) {
+    let w = s.pane_w()
+    s.stage(mut v, p, d)
+    let picked: u64 = match s.preview_bg { .Light => 0, .Dark => 1, .Checker => 2 }
+    segments(mut v, p, "backgrounds", ["Light", "Dark", "Checker"], picked, w) { i =>
+        Msg.SetPreview(if i == 0 { .Light } else if i == 1 { .Dark } else { .Checker })
+    }
+    s.field(mut v, p, "name", "Name", "", .Name, s.name_edit, .Fill, .None)
+    let svg = d.icon.kind == .Svg
+    let half = (w - 6.0) / 2.0
+    v.row("copy", ui.Box { gap: 6.0 }) { mut v =>
+        button(mut v, p, "svg", "Copy SVG", if svg { .Normal } else { .Off }, .Fixed { pt: half }, .Do(.CopySvg))
+        button(mut v, p, "jsx", "Copy JSX", if svg { .Normal } else { .Off }, .Fixed { pt: half }, .Do(.CopyJsx))
+    }
+    v.col("tags", ui.Box { gap: 8.0 }) { mut v =>
+        if !d.tags.is_empty() { s.tag_chips(mut v, p, d.tags) }
+        s.field(mut v, p, "add", "Add Tag", "Add Tag", .Tag, s.tag_edit, .Fill, .None)
+    }
+    s.notes_editor(mut v, p)
+    v.col("facts", ui.Box { gap: 6.0 }) { mut v =>
+        s.fact(mut v, p, "Set", d.set ?? "None")
+        s.fact(mut v, p, "Type", d.icon.kind.ext().upper())
+        s.fact(mut v, p, "Size", if d.icon.width > 0.0 { "${d.icon.width.round().to_i64()} × ${d.icon.height.round().to_i64()}" } else { "—" })
+        if d.icon.style is .Some(x) { s.fact(mut v, p, "Style", titled(x.as_str())) }
+        if svg && d.icon.color_count > 1 { s.fact(mut v, p, "Colors", "${d.icon.color_count}") }
+        let now = size_text(d.icon.bytes)
+        s.fact(mut v, p, "File Size", if svg && d.original_bytes > d.icon.bytes { "${size_text(d.original_bytes)} → $now" } else { now })
+        if !d.groups.is_empty() {
+            let names: Vec<str> = []
+            for g in d.groups { if s.group_name(g) is .Some(n) { names.push(n) } }
+            s.fact(mut v, p, "Groups", std.text.join(names, ", "))
+        }
+    }
+    if d.svg is .Some(source) {
+        button(mut v, p, "source-toggle", if s.show_source { "Hide Source" } else { "Show Source" }, .Normal, .Fill, .ToggleSource)
+        if s.show_source { s.source(mut v, p, source) }
+    }
+}
+
+/// The SVG text in a box of its own, broken where it stops fitting.
+fn State.source(s: State, mut v: ui.View<Msg>, p: Palette, text: str) {
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(p.line), bg: .Some(p.card), clip_children: true })
+    // The monospaced face is 0.6 of its size wide.
+    let per = ((s.pane_w() - 22.0) / (11.0 * 0.61)).floor().to_u64()
+    let lines = wrap(text, std.num.max(per, 10))
+    let shown = std.num.min(lines.len(), 400)
+    v.col("source", ui.Box { style: st, h: .Fixed { pt: std.num.min(shown.to_f32() * 16.0 + 18.0, 320.0) } }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0) })
+        v.scroll("text", ui.Box { style: pad, h: .Fill }) { mut v =>
+            let mono = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.text) })
+            for i in 0..shown { v.text_box("l$i", lines[i], .Fill, .Fixed { pt: 16.0 }, mono) }
+        }
+    }
+}
+
+/// `text` in lines of at most `per` characters.
+fn wrap(text: str, per: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        let cur: str = ""
+        let n: u64 = 0
+        for c in l.chars() {
+            if n == per {
+                out.push(cur.clone())
+                cur = ""
+                n = 0
+            }
+            cur.push_scalar(c)
+            n += 1
+        }
+        out.push(cur)
+    }
+    out
+}
+
+fn State.tag_chips(s: State, mut v: ui.View<Msg>, p: Palette, tags: [str]) {
+    let room = s.pane_w()
+    v.col("chips", ui.Box { gap: 6.0 }) { mut v =>
+        let i: u64 = 0
+        let r: u64 = 0
+        while i < tags.len {
+            let from = i
+            let used: f32 = 0.0
+            while i < tags.len {
+                let need = std.num.min(text_width(tags[i], SMALL), room - 34.0).ceil() + 34.0 + 6.0
+                if i > from && used + need > room + 6.0 { break }
+                used += need
+                i += 1
+            }
+            v.row("line-$r", ui.Box { gap: 6.0 }) { mut v =>
+                for j in from..i {
+                    let chip = v.style(ui.Style { radius: 6.0, bg: .Some(p.hover), pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } })
+                    v.row("tag-${tags[j]}", ui.Box { style: chip, w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, gap: 2.0 }) { mut v =>
+                        line(mut v, "name", tags[j], std.num.min(text_width(tags[j], SMALL).ceil() + 2.0, room - 34.0), SMALL, false, p.text, .Left)
+                        s.icon_button(mut v, p, "remove", "close", "Remove ${tags[j]}", 18.0, .RemoveTag(tags[j].clone()))
+                    }
+                }
+            }
+            r += 1
+        }
+    }
+}
+
+/// Keys that cross from one line of the notes to another.
+fn note_input(i: u64, last: bool, at_start: bool, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Focus => .Send(.NoteFocused(i))
+        .Blur => .Send(.Blurred(.Note))
+        .Key { key, repeat: _ } => match key {
+            .Enter => .Send(.NoteBreak)
+            .Escape => .Send(.CancelField(.Note))
+            .Up => if i > 0 { .Send(.NoteMove(false)) } else { .Pass }
+            .Down => if last { .Pass } else { .Send(.NoteMove(true)) }
+            .Backspace => if at_start && i > 0 { .Send(.NoteJoin) } else { .Pass }
+            _ => .Pass
+        }
+        _ => .Pass
+    }
+}
+
+fn State.notes_editor(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let n = s.note_lines.len()
+    let st = v.style(ui.Style {
+        radius: 7.0, border_w: 1.0, border: .Some(if s.focus == .Some(.Note) { p.accent } else { p.line }), bg: .Some(p.control)
+        pad: ui.Insets { left: 1.0, top: 6.0, right: 1.0, bottom: 6.0 }, transition: .Snap
+    })
+    v.stack("notes", ui.Box { h: .Hug }) { mut v =>
+        v.col("lines", ui.Box { style: st, min_h: 3.0 * NOTE_H + 12.0 }) { mut v =>
+            for i in 0..n {
+                let f = s.note_lines[i]
+                let own = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 1.0, right: 8.0, bottom: 1.0 }, bg: .Some(p.clear), color: .Some(if f.value.is_empty() { p.faint } else { p.text }), caret_ink: .Some(p.text), font: font(BODY, false), transition: .Snap })
+                v.text_field("line-$i", if n == 1 { "Notes" } else { "" }, f, .{ w: .Fill, h: .Fixed { pt: NOTE_H }, style: own }) { move c => Msg.EditNote(i, move c) }
+                let start = f.selection.anchor == 0 && f.selection.caret == 0
+                v.on_input { move ev => note_input(i, i + 1 == n, start, move ev) }
+            }
+        }
+    }
+}
+
+fn State.many(s: State, mut v: ui.View<Msg>, p: Palette, n: u64) {
+    words(mut v, "count", "$n Icons", 14.0, true, p.text)
+    v.col("tags", ui.Box {}) { mut v => s.field(mut v, p, "add", "Add Tag to All", "Add Tag to All", .Tag, s.tag_edit, .Fill, .None) }
+    button(mut v, p, "copy-svg", "Copy SVG", .Normal, .Fill, .Do(.CopySvg))
+    button(mut v, p, "export", "Export…", .Normal, .Fill, .Do(.Export))
+    button(mut v, p, "trash", if s.scope == .Trash { "Put Back" } else { "Move to Trash" }, .Normal, .Fill, .Do(.TrashSelected))
+}

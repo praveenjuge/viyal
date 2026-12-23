@@ -1,0 +1,87 @@
+namespace viyal.svg
+
+/// The pixel at `x`, `y` of a 20-unit picture drawn at 20 pixels, as `rrggbbaa`.
+fn px(body: str, x: u64, y: u64) -> str fails { SvgError } {
+    let r = rasterize("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>$body</svg>", 20)?
+    let at = (y * r.width.to_u64() + x) * 4
+    let out: str = ""
+    for i in 0..4 { out.push_hex_u64(r.rgba[at + i].to_u64(), 2) }
+    out
+}
+
+test "fills, colours and inheritance" {
+    assert px("<rect width='20' height='20'/>", 5, 5)? == "000000ff"
+    assert px("<g fill='#0f0'><rect width='10' height='20'/></g>", 5, 5)? == "00ff00ff"
+    assert px("<g fill='#0f0'><rect width='10' height='20'/></g>", 15, 5)? == "00000000"
+    assert px("<rect width='20' height='20' fill='hsl(240, 100%, 50%)'/>", 5, 5)? == "0000ffff"
+    assert px("<g color='red'><rect width='20' height='20' fill='currentColor'/></g>", 5, 5)? == "ff0000ff"
+    assert px("<rect width='20' height='20' fill='red' style='fill:blue'/>", 5, 5)? == "0000ffff"
+}
+
+test "style sheets match tags, classes and ids" {
+    let css: str = "<style>rect{fill:red}.b{fill:#00f}#c{fill:lime} g rect{fill:black}</style>"
+    assert px("$css<rect width='20' height='20'/>", 5, 5)? == "ff0000ff"
+    assert px("$css<rect class='a b' fill='pink' width='20' height='20'/>", 5, 5)? == "0000ffff"
+    assert px("$css<rect id='c' class='b' width='20' height='20'/>", 5, 5)? == "00ff00ff"
+}
+
+test "group opacity blends once" {
+    assert px("<g opacity='.5' fill='red'><rect width='20' height='20'/><rect width='20' height='20'/></g>", 5, 5)?.starts_with("ff0000")
+    assert px("<g opacity='.5' fill='red'><rect width='20' height='20'/><rect width='20' height='20'/></g>", 5, 5)?.ends_with("80")
+}
+
+test "gradients run from first stop to last" {
+    let stops: str = "<stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/>"
+    let linear: str = "<defs><linearGradient id='g'>$stops</linearGradient></defs><rect width='20' height='20' fill='url(#g)'/>"
+    assert px(linear, 0, 5)?.starts_with("f")
+    assert px(linear, 19, 5)?.ends_with("f9ff")
+    let radial: str = "<defs><radialGradient id='g'>$stops</radialGradient></defs><rect width='20' height='20' fill='url(#g)'/>"
+    assert px(radial, 0, 0)? == "0000ffff"
+    assert px(radial, 10, 10)?.starts_with("ed00")
+    let inherited: str = "<defs><linearGradient id='a'>$stops</linearGradient><radialGradient id='g' href='#a'/></defs><rect width='20' height='20' fill='url(#g)'/>"
+    assert px(inherited, 0, 0)? == "0000ffff"
+    assert px("<rect width='20' height='20' fill='url(#nope) lime'/>", 1, 1)? == "00ff00ff"
+}
+
+test "dashes leave gaps" {
+    let line: str = "<path d='M0 10H20' stroke='red' stroke-width='4' stroke-dasharray='5'/>"
+    assert px(line, 2, 10)? == "ff0000ff"
+    assert px(line, 7, 10)? == "00000000"
+    assert px(line, 12, 10)? == "ff0000ff"
+    let shifted: str = "<path d='M0 10H20' stroke='red' stroke-width='4' stroke-dasharray='5' stroke-dashoffset='5'/>"
+    assert px(shifted, 2, 10)? == "00000000"
+    assert px(shifted, 7, 10)? == "ff0000ff"
+}
+
+test "clip paths cut and masks fade" {
+    let clip: str = "<defs><clipPath id='c'><rect width='10' height='20'/></clipPath></defs><rect width='20' height='20' fill='red' clip-path='url(#c)'/>"
+    assert px(clip, 5, 5)? == "ff0000ff"
+    assert px(clip, 15, 5)? == "00000000"
+    let mask: str = "<defs><mask id='m'><rect width='10' height='20' fill='white'/><rect x='10' width='10' height='20' fill='black'/></mask></defs><rect width='20' height='20' fill='red' mask='url(#m)'/>"
+    assert px(mask, 5, 5)? == "ff0000ff"
+    assert px(mask, 15, 5)? == "00000000"
+}
+
+test "use, symbols and patterns draw what they point at" {
+    let used: str = "<defs><rect id='r' width='5' height='5' fill='red'/></defs><use href='#r' x='10' y='10'/>"
+    assert px(used, 12, 12)? == "ff0000ff"
+    assert px(used, 2, 2)? == "00000000"
+    let symbol: str = "<symbol id='s' viewBox='0 0 1 1'><rect width='1' height='1' fill='blue'/></symbol><use href='#s' width='10' height='10'/>"
+    assert px(symbol, 9, 9)? == "0000ffff"
+    assert px(symbol, 11, 11)? == "00000000"
+    let pattern: str = "<defs><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'><rect width='5' height='10' fill='red'/></pattern></defs><rect width='20' height='20' fill='url(#p)'/>"
+    assert px(pattern, 2, 2)? == "ff0000ff"
+    assert px(pattern, 7, 2)? == "00000000"
+    assert px(pattern, 12, 2)? == "ff0000ff"
+}
+
+test "self references stop" {
+    assert (try px("<g id='a'><use href='#a'/></g>", 1, 1)) is .Err(SvgError.Raster(_))
+}
+
+test "size follows the document" {
+    let wide = rasterize("<svg viewBox='0 0 40 20'/>", 128)?
+    assert wide.width == 128 && wide.height == 64
+    let forced = rasterize("<svg width='10' height='20' viewBox='0 0 40 20'/>", 128)?
+    assert forced.width == 64 && forced.height == 128
+}

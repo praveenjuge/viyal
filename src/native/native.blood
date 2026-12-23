@@ -1,0 +1,73 @@
+/// The app's door to `bridge.h`.
+namespace viyal.native
+
+pub shareable extern service Bridge {
+    fn wake_fd() -> i32 = "viyal_wake_fd"
+    fn wake() = "viyal_wake"
+    fn wake_clear() = "viyal_wake_clear"
+    fn next(@ptr mut out: [u8], cap: i64, mut len: i64) -> i32 = "viyal_next"
+    fn attach(host: u64) = "viyal_attach"
+    fn is_dark() -> i32 = "viyal_is_dark"
+    fn popup(items: std.ffi.CStr) -> i32 = "viyal_popup"
+    fn drag(files: std.ffi.CStr, text: std.ffi.CStr) -> i32 = "viyal_drag"
+    fn move_window() = "viyal_move_window"
+    fn zoom_window() = "viyal_zoom_window"
+}
+
+pub enum Event {
+    /// A menu item, by name.
+    Menu(str)
+    Drop(Vec<str>)
+    DragOver
+    DragLeave
+    /// True when something took the drop.
+    DragEnded(bool)
+    Look(bool)
+}
+
+/// The oldest event the Mac has for us.
+pub fn next_event() -> Option<Event> needs { Bridge } {
+    let buf: Vec<u8> = std.Vec.filled<u8>(4096, 0u8)
+    let len: i64 = 0
+    let kind = Bridge.next(mut buf, 4096, mut len)
+    if len > 4096 {
+        let room = len
+        buf = std.Vec.filled<u8>(room.to_u64(), 0u8)
+        kind = Bridge.next(mut buf, room, mut len)
+    }
+    let text = std.text.from_utf8_lossy(buf[..len.to_u64()])
+    match kind {
+        1 => .Some(.Menu(text))
+        2 => {
+            let paths: Vec<str> = []
+            for p in text.split("\n") { if !p.is_empty() { paths.push(p.clone()) } }
+            .Some(.Drop(paths))
+        }
+        3 => .Some(.DragOver)
+        4 => .Some(.DragLeave)
+        5 => .Some(.DragEnded(text == "1"))
+        6 => .Some(.Look(text == "1"))
+        _ => .None
+    }
+}
+
+/// Shows a menu at the mouse and waits for a pick. An empty label is a separator.
+pub fn popup(labels: Vec<str>) -> Option<u64> needs { Bridge } {
+    let picked: i32 = provide { std.mem.Arena } {
+        match (try std.ffi.CStr.from_str(std.text.join(labels, "\n"))) {
+            .Ok(c) => Bridge.popup(c)
+            .Err(_) => -1i32
+        }
+    }
+    if picked < 0 { .None } else { .Some(picked.to_u64()) }
+}
+
+/// Starts dragging files out of the window, with `text` for places that want text.
+pub fn drag(files: Vec<str>, text: str) -> bool needs { Bridge } {
+    let started: i32 = provide { std.mem.Arena } {
+        let list: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(std.text.join(files, "\n"))
+        let words: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(text)
+        if list is .Some(a) && words is .Some(b) { Bridge.drag(a, b) } else { 0i32 }
+    }
+    started != 0
+}

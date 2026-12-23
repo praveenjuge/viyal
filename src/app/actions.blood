@@ -1,0 +1,803 @@
+/// What messages do to the state: load what the window shows, change the library, undo, copy
+/// and import. Slow work is pushed as a `Job`, window-only work as an `Effect`.
+namespace viyal.app
+
+// Loading.
+
+/// Reloads the sidebar and the grid.
+pub fn State.refresh(mut s: State) {
+    s.jobs.push(.Sidebar)
+    s.refresh_grid()
+}
+
+pub fn State.refresh_grid(mut s: State) {
+    s.query_gen += 1
+    s.jobs.push(.Grid { generation: s.query_gen, scope: s.scope, filter: s.current_filter() })
+}
+
+pub fn State.set_scope(mut s: State, scope: viyal.core.Scope) {
+    if s.scope == scope { return }
+    s.scope = scope
+    s.scroll = 0.0
+    s.select_none()
+    s.cursor = .None
+    s.anchor = .None
+    s.refresh_grid()
+}
+
+pub fn State.set_search(mut s: State, text: str) {
+    s.search.set(text)
+    s.refresh_grid()
+}
+
+/// Loads the inspector's copy of the single selected icon.
+fn State.load_detail(mut s: State) {
+    match s.single() {
+        .Some(id) => s.jobs.push(.Detail(id))
+        .None => s.detail = .None
+    }
+}
+
+// Selection.
+
+pub fn State.press_tile(mut s: State, i: u64, cmd: bool, shift: bool) {
+    if i >= s.tiles.len() { return }
+    s.save_edits()
+    let id = s.tiles[i].id
+    if shift {
+        let from = std.num.min(s.anchor ?? i, s.tiles.len() - 1)
+        if !cmd { s.selected.clear() }
+        for j in std.num.min(from, i)..std.num.max(from, i) + 1 { let _ = s.selected.insert(s.tiles[j].id) }
+    } else {
+        if cmd {
+            if !s.selected.remove(id) { let _ = s.selected.insert(id) }
+        } else {
+            s.selected.clear()
+            let _ = s.selected.insert(id)
+        }
+        s.anchor = .Some(i)
+    }
+    s.cursor = .Some(i)
+    s.load_detail()
+}
+
+/// Moves the keyboard cursor, extending the selection with Shift.
+pub fn State.move_cursor(mut s: State, step: Step, extend: bool) {
+    if s.tiles.is_empty() { return }
+    let cols = s.grid().cols
+    let last = s.tiles.len() - 1
+    let next: u64 = 0
+    if s.cursor is .Some(c) {
+        next = match step {
+            .Left => if c > 0 { c - 1 } else { 0u64 }
+            .Right => std.num.min(c + 1, last)
+            .Up => if c >= cols { c - cols } else { 0u64 }
+            .Down => std.num.min(c + cols, last)
+            .Home => 0u64
+            .End => last
+        }
+    }
+    if !extend { s.anchor = .Some(next) }
+    s.press_tile(next, false, extend)
+    s.reveal(next)
+}
+
+pub fn State.select_all(mut s: State) {
+    s.save_edits()
+    for t in s.tiles { let _ = s.selected.insert(t.id) }
+    s.load_detail()
+}
+
+pub fn State.select_none(mut s: State) {
+    s.save_edits()
+    s.selected.clear()
+    s.detail = .None
+}
+
+// Changes and undo.
+
+/// Applies `change`; its inverse is recorded for Undo when it's done.
+pub fn State.apply(mut s: State, move change: viyal.core.Change) { s.jobs.push(.Apply(move change)) }
+
+pub fn State.undo_last(mut s: State) {
+    s.save_edits()
+    if s.undo.is_empty() { return }
+    let change = s.undo[s.undo.len() - 1].clone()
+    s.undo = s.undo[..s.undo.len() - 1].to_vec()
+    s.jobs.push(.Undo(move change))
+}
+
+pub fn State.redo_last(mut s: State) {
+    if s.redo.is_empty() { return }
+    let change = s.redo[s.redo.len() - 1].clone()
+    s.redo = s.redo[..s.redo.len() - 1].to_vec()
+    s.jobs.push(.Redo(move change))
+}
+
+pub fn State.trash_selected(mut s: State) {
+    let ids = s.selection()
+    if ids.is_empty() { return }
+    s.apply(if s.scope == .Trash { viyal.core.Change.Restore(ids) } else { viyal.core.Change.Trash(ids) })
+}
+
+pub fn State.add_tag_named(mut s: State, name: str, ids: [i64]) {
+    let clean = name.trim().clone()
+    if clean.is_empty() || ids.is_empty() { return }
+    s.jobs.push(.TagNamed(clean, ids.to_vec()))
+}
+
+pub fn State.remove_tag_named(mut s: State, name: str, ids: [i64]) {
+    for t in s.tags {
+        if std.text.eq_ignore_ascii_case(t.name, name) {
+            s.apply(.RemoveTag(t.id, ids.to_vec()))
+            return
+        }
+    }
+}
+
+/// Writes the inspector's name and notes back when they've changed.
+pub fn State.save_edits(mut s: State) {
+    s.save_name()
+    s.save_notes()
+}
+
+fn State.save_name(mut s: State) {
+    let .Some(d) = s.detail else { return }
+    let name = s.name_edit.value.trim().clone()
+    if name.is_empty() || name == d.icon.name { return }
+    let id = d.icon.id
+    // What's shown already is the new name, so leaving the field twice saves it once.
+    let next = d.clone()
+    next.icon.name = name.clone()
+    s.detail = .Some(move next)
+    s.apply(.Rename(id, name))
+}
+
+fn State.save_notes(mut s: State) {
+    let .Some(d) = s.detail else { return }
+    let text = s.notes_text()
+    if text == d.icon.notes { return }
+    let id = d.icon.id
+    let next = d.clone()
+    next.icon.notes = text.clone()
+    s.detail = .Some(move next)
+    s.apply(.Notes(id, text))
+}
+
+pub fn State.move_to_set(mut s: State, ids: [i64], set: i64) {
+    if !ids.is_empty() { s.jobs.push(.MoveToSet(ids.to_vec(), set)) }
+}
+
+// Sets, groups, tags and smart collections.
+
+pub fn State.start_rename(mut s: State, t: Target, current: str) {
+    s.renaming = .Some(t)
+    s.rename_edit.set(current)
+    s.rename_edit.select_all()
+    s.effects.push(.Focus(.Rename))
+}
+
+fn State.commit_rename(mut s: State) {
+    let .Some(t) = s.renaming else { return }
+    s.renaming = .None
+    let name = s.rename_edit.value.trim().clone()
+    if name.is_empty() || s.name_of(t) == Option.Some(name.clone()) { return }
+    s.jobs.push(.Rename(t, name))
+}
+
+fn State.save_smart(mut s: State) {
+    let name = s.smart_name.value.trim().clone()
+    if !name.is_empty() { s.jobs.push(.SaveSmart(name, s.current_filter())) }
+}
+
+/// Puts a dragged group next to the row it was dropped on, under the same parent.
+fn State.drop_group(mut s: State) {
+    let .Some(d) = s.group_drag else { return }
+    s.group_drag = .None
+    let rows = s.group_rows()
+    if d.from == d.to || d.from >= rows.len() || d.to >= rows.len() { return }
+    let onto = rows[d.to].id
+    // A group can't move inside itself.
+    let up: Option<i64> = .Some(onto)
+    while up is .Some(g) {
+        if g == d.id { return }
+        up = s.parent_of(g)
+    }
+    let parent = s.parent_of(onto)
+    let index: u64 = 0
+    for g in s.siblings(parent) {
+        if g.id == onto { break }
+        if g.id != d.id { index += 1 }
+    }
+    if d.to > d.from { index += 1 }
+    s.jobs.push(.MoveGroup { id: d.id, parent, index })
+}
+
+fn State.parent_of(s: State, id: i64) -> Option<i64> {
+    for g in s.groups { if g.id == id { return g.parent } }
+    .None
+}
+
+// Copy and drag.
+
+fn State.selected_tiles(s: State) -> Vec<viyal.core.Tile> {
+    let out: Vec<viyal.core.Tile> = []
+    for id in s.selection() { if s.tile_of(id) is .Some(t) { out.push(move t) } }
+    out
+}
+
+pub fn State.touch(mut s: State, ids: [i64]) { s.jobs.push(.Touch(ids.to_vec())) }
+
+/// Copies the selected icons' SVG or JSX. PNG icons are skipped.
+pub fn State.copy_code(mut s: State, jsx: bool) {
+    let tiles = s.selected_tiles()
+    if !tiles.is_empty() { s.jobs.push(.Code(move tiles, jsx)) }
+}
+
+/// The icons a drag that starts on `pressed` carries: the selection if it's part of it.
+pub fn State.drag_ids(s: State, pressed: i64) -> Vec<i64> {
+    if s.selected.contains(pressed) { s.selection() } else { [pressed] }
+}
+
+// Import.
+
+fn State.import_target(s: State) -> viyal.core.Target {
+    match s.scope {
+        .Set(id) => viyal.core.Target { set: .Some(id) }
+        .Group(id) => viyal.core.Target { group: .Some(id) }
+        _ => viyal.core.Target {}
+    }
+}
+
+/// Imports dropped or chosen files and folders into the current set or group.
+pub fn State.import_paths(mut s: State, paths: [str]) {
+    if paths.is_empty() { return }
+    s.importing = .Some(viyal.core.Progress { done: 0, total: 0 })
+    s.jobs.push(.ImportPaths(paths.to_vec(), s.import_target()))
+}
+
+fn State.imported(mut s: State, r: viyal.core.Report) {
+    s.importing = .None
+    if r.icon_ids.is_empty() && r.failed.is_empty() {
+        s.note("Nothing to import", .Some("Viyal imports SVG and PNG files."), false)
+        return
+    }
+    let body: Vec<str> = []
+    if r.duplicates > 0 { body.push("${r.duplicates} already here") }
+    if !r.failed.is_empty() { body.push("${r.failed.len()} couldn't be read") }
+    let n = r.added + r.updated
+    let title = if n == 0 { "No new icons" } else if n == 1 { "Imported 1 icon" } else { "Imported $n icons" }
+    let more: Option<str> = if body.is_empty() { .None } else { .Some(std.text.join(body, ", ")) }
+    s.note(title, more, false)
+    s.refresh()
+}
+
+/// Files the app's own drag, or imports files from elsewhere, where they were dropped.
+fn State.dropped_on(mut s: State, target: Option<Target>, paths: [str]) {
+    s.drop_target = .None
+    s.drag_over = false
+    let dragged = s.dragging.clone()
+    s.dragging = .None
+    if dragged is .Some(d) {
+        s.touch(d.ids)
+        if target is .Some(t) {
+            match t {
+                .Set(id) => s.move_to_set(d.ids, id)
+                .Group(id) => s.apply(.AddToGroup(id, d.ids.clone()))
+                .Tag(id) => { if s.name_of(.Tag(id)) is .Some(name) { s.add_tag_named(name, d.ids) } }
+                .Trash => s.apply(.Trash(d.ids.clone()))
+                _ => ()
+            }
+        }
+        return
+    }
+    let .Some(t) = target else { return }
+    match t {
+        .Grid | .All => s.import_paths(paths)
+        .Set(id) => { s.set_scope(.Set(id)); s.import_paths(paths) }
+        .Group(id) => { s.set_scope(.Group(id)); s.import_paths(paths) }
+        _ => ()
+    }
+}
+
+// Export.
+
+pub fn State.open_export(mut s: State) {
+    if s.selected.len() == 0 {
+        s.note("Select icons to export", .None, false)
+        return
+    }
+    s.export = ExportForm.new()
+    s.open(.Export)
+}
+
+pub fn State.export_options(s: State) -> viyal.export.Options {
+    let f = s.export
+    let scales: Vec<u32> = []
+    for i in 0..3u64 { if f.scales[i] { scales.push(i.to_u32() + 1) } }
+    if scales.is_empty() { scales.push(1) }
+    let size = std.num.parse_u64(f.size.value.trim()) ?? 24
+    let color = f.color.value.trim().clone()
+    let pattern = f.pattern.value.trim().clone()
+    viyal.export.Options {
+        svg: f.svg, png: f.png, scales
+        size: std.num.clamp(size, 8, 2048).to_u32()
+        color: if color.is_empty() { .None } else { .Some(color) }
+        pattern: if pattern.is_empty() { "{name}" } else { pattern }
+    }
+}
+
+// Dialogs.
+
+fn State.open(mut s: State, m: Modal) {
+    s.save_edits()
+    s.filter_open = false
+    s.modal = .Some(m)
+}
+
+pub fn State.open_iconify(mut s: State) {
+    // An install that's still running keeps its place.
+    let busy = s.iconify.installing.clone()
+    s.iconify = IconifyForm { installing: move busy }
+    s.open(.Iconify)
+    s.jobs.push(.Collections)
+}
+
+fn State.set_zoom(mut s: State, z: f32) {
+    // The row at the top stays there.
+    let row = s.scroll / s.grid().pitch()
+    s.zoom = std.num.clamp(z.round(), ZOOM_MIN, ZOOM_MAX)
+    s.scroll = row * s.grid().pitch()
+    s.clamp_scroll()
+}
+
+fn State.run(mut s: State, c: Command) {
+    match c {
+        .CheckUpdates => { s.update_check_pending = true; s.jobs.push(.CheckUpdate { manual: true }) }
+        .InstallUpdate => { if s.update is .Ready(v) { let version = v.clone(); s.update = .Installing; s.jobs.push(.InstallUpdate(version)) } }
+        .Import => s.effects.push(.ChooseFiles)
+        .BrowseIconify => s.open_iconify()
+        .Export => s.open_export()
+        .NewGroup => s.jobs.push(.NewGroup(.None))
+        .NewSet => s.jobs.push(.NewSet)
+        .Undo => s.undo_last()
+        .Redo => s.redo_last()
+        .CopySvg => s.copy_code(false)
+        .CopyJsx => s.copy_code(true)
+        .Paste => s.effects.push(.Paste)
+        .SelectAll => s.select_all()
+        .TrashSelected => s.trash_selected()
+        .Find => { s.search.select_all(); s.effects.push(.Focus(.Search)) }
+        .ZoomIn => s.set_zoom(s.zoom + 16.0)
+        .ZoomOut => s.set_zoom(s.zoom - 16.0)
+        .ToggleSidebar => { s.sidebar_open = !s.sidebar_open; s.clamp_scroll() }
+        .ToggleInspector => { s.save_edits(); s.inspector_open = !s.inspector_open; s.clamp_scroll() }
+    }
+}
+
+/// The items of a context menu, as `name` and label; an empty name is a separator.
+pub fn State.menu_items(s: State, t: Target) -> Vec<(str, str)> {
+    match t {
+        .Grid => {
+            let items: Vec<(str, str)> = [("copy", "Copy SVG"), ("jsx", "Copy JSX"), ("", ""), ("export", "Export…")]
+            if s.scope is .Group(_) { items.push(("ungroup", "Remove from Group")) }
+            items.push(("", ""))
+            items.push(("trash", if s.scope == .Trash { "Put Back" } else { "Move to Trash" }))
+            items
+        }
+        .Set(_) => [("rename", "Rename"), ("", ""), ("delete", "Delete Set")]
+        .Group(_) => [("new", "New Group Inside"), ("rename", "Rename"), ("", ""), ("delete", "Delete Group")]
+        .Tag(_) => [("rename", "Rename"), ("", ""), ("delete", "Delete Tag")]
+        .Smart(_) => [("rename", "Rename"), ("", ""), ("delete", "Delete Collection")]
+        .Trash => if s.totals.trash > 0 { [("empty", "Empty Trash…")] } else { [] }
+        .All => []
+    }
+}
+
+fn State.picked(mut s: State, t: Target, item: str) {
+    match item {
+        "copy" => s.copy_code(false)
+        "jsx" => s.copy_code(true)
+        "export" => s.open_export()
+        "ungroup" => { if s.scope is .Group(g) { s.apply(.RemoveFromGroup(g, s.selection())) } }
+        "trash" => s.trash_selected()
+        "new" => { if t is .Group(id) { s.jobs.push(.NewGroup(.Some(id))) } }
+        "rename" => { if s.name_of(t) is .Some(name) { s.start_rename(t, name) } }
+        "delete" => s.jobs.push(.Delete(t))
+        "empty" => s.open(.EmptyTrash)
+        _ => ()
+    }
+}
+
+fn flip<T: std.Eq + std.Clone>(list: [T], x: T) -> Vec<T> {
+    let out: Vec<T> = []
+    let had = false
+    for y in list { if y == x { had = true } else { out.push(y.clone()) } }
+    if !had { out.push(x.clone()) }
+    out
+}
+
+fn State.edit(mut s: State, f: Field, move c: ui.FieldChange) {
+    match f {
+        .Search => {
+            let before = s.search.value.clone()
+            let _ = s.search.apply_change(c)
+            if s.search.value != before { s.scroll = 0.0; s.refresh_grid() }
+        }
+        .Rename => { let _ = s.rename_edit.apply_change(c) }
+        .Name => { let _ = s.name_edit.apply_change(c) }
+        .Tag => { let _ = s.tag_edit.apply_change(c) }
+        .Note => ()
+        .ExportSize => { let _ = s.export.size.apply_change(c) }
+        .ExportColor => { let _ = s.export.color.apply_change(c) }
+        .ExportPattern => { let _ = s.export.pattern.apply_change(c) }
+        .IconifySearch => { let _ = s.iconify.search.apply_change(c) }
+        .SmartName => { let _ = s.smart_name.apply_change(c) }
+    }
+}
+
+fn State.commit(mut s: State, f: Field) {
+    match f {
+        .Search => { if !s.tiles.is_empty() && s.selected.len() == 0 { s.press_tile(0, false, false) }; s.effects.push(.Blur) }
+        .Rename => { s.commit_rename(); s.effects.push(.Blur) }
+        .Name => { s.save_name(); s.effects.push(.Blur) }
+        .Tag => {
+            let name = s.tag_edit.value.clone()
+            s.tag_edit.set("")
+            s.add_tag_named(name, s.selection())
+        }
+        .SmartName => s.save_smart()
+        .ExportSize | .ExportColor | .ExportPattern => s.run_export()
+        _ => ()
+    }
+}
+
+fn State.cancel_field(mut s: State, f: Field) {
+    match f {
+        .Search => s.set_search("")
+        .Rename => s.renaming = .None
+        .Name => { if s.detail is .Some(d) { s.name_edit.set(d.icon.name) } }
+        .Tag => s.tag_edit.set("")
+        .Note => s.save_notes()
+        _ => { s.modal = .None }
+    }
+    s.effects.push(.Blur)
+}
+
+fn State.run_export(mut s: State) {
+    if s.export.busy { return }
+    if !s.export.svg && !s.export.png {
+        s.note("Pick SVG, PNG or both", .None, false)
+        return
+    }
+    s.effects.push(.ChooseFolder)
+}
+
+// Notes, one field a line.
+
+fn State.note_break(mut s: State) {
+    let i = s.note_line
+    if i >= s.note_lines.len() { return }
+    let f = s.note_lines[i].clone()
+    let head = f.value[..f.selection.start()].clone()
+    let tail = f.value[f.selection.end()..].clone()
+    let next = field_with(tail)
+    next.select(0, 0)
+    s.note_lines[i] = field_with(head)
+    let _ = try s.note_lines.insert(i + 1, move next)
+    s.go_to_note(i + 1)
+}
+
+fn State.note_join(mut s: State) {
+    let i = s.note_line
+    if i == 0 || i >= s.note_lines.len() { return }
+    let head = s.note_lines[i - 1].value.clone()
+    let joined = field_with("$head${s.note_lines[i].value}")
+    joined.select(head.len(), head.len())
+    s.note_lines[i - 1] = move joined
+    let _ = try s.note_lines.remove(i)
+    s.go_to_note(i - 1)
+}
+
+fn State.go_to_note(mut s: State, i: u64) {
+    if i >= s.note_lines.len() { return }
+    s.note_line = i
+    s.effects.push(.Focus(.Note))
+}
+
+/// Handles one message.
+pub fn update(mut s: State, move m: Msg) {
+    match move m {
+        .Edit(f, c) => s.edit(f, move c)
+        .EditNote(i, c) => { if i < s.note_lines.len() { let _ = s.note_lines[i].apply_change(c) } }
+        .Focused(f) => { s.focus = .Some(f); if s.want_focus == .Some(f) { s.want_focus = .None } }
+        .NoteFocused(i) => { s.focus = .Some(.Note); s.note_line = i; if s.want_focus == .Some(.Note) { s.want_focus = .None } }
+        .Blurred(f) => {
+            if s.focus == .Some(f) { s.focus = .None }
+            match f {
+                .Name => s.save_name()
+                .Note => s.save_notes()
+                .Rename => s.commit_rename()
+                _ => ()
+            }
+        }
+        .Commit(f) => s.commit(f)
+        .CancelField(f) => s.cancel_field(f)
+        .SearchDown => s.commit(.Search)
+        .NoteBreak => s.note_break()
+        .NoteJoin => s.note_join()
+        .NoteMove(down) => { if down { s.go_to_note(s.note_line + 1) } else if s.note_line > 0 { s.go_to_note(s.note_line - 1) } }
+
+        .Do(c) => s.run(c)
+        .Go(scope) => s.set_scope(scope)
+        .Fold(x) => s.collapsed = flip(s.collapsed, x)
+        .StartRename(t) => { if s.name_of(t) is .Some(name) { s.start_rename(t, name) } }
+        .Menu(t) => { if !s.menu_items(t).is_empty() { s.effects.push(.Popup(t)) } }
+        .Picked(t, item) => s.picked(t, item)
+        .GroupGrab(id, row) => s.group_drag = .Some(GroupDrag { id, from: row, to: row })
+        .GroupPull(by) => {
+            if s.group_drag is .Some(d) {
+                let last = std.num.max(s.group_rows().len().to_i64() - 1, 0)
+                s.group_drag = .Some(GroupDrag { to: std.num.clamp(d.from.to_i64() + by, 0, last).to_u64(), ..d })
+            }
+        }
+        .GroupDrop => {
+            // A press that went nowhere is a click.
+            if s.group_drag is .Some(d) && d.from == d.to { s.group_drag = .None; s.set_scope(.Group(d.id)) } else { s.drop_group() }
+        }
+
+        .Press { at, cmd, shift, x, y } => {
+            match at {
+                .Some(i) => {
+                    s.pressed = .Some(i)
+                    s.press_x = x
+                    s.press_y = y
+                    // Pressing a picked tile keeps the rest picked, in case this turns into a drag.
+                    let held = i < s.tiles.len() && !cmd && !shift && s.selected.len() > 1 && s.selected.contains(s.tiles[i].id)
+                    if !held { s.press_tile(i, cmd, shift) }
+                }
+                .None => s.select_none()
+            }
+            s.filter_open = false
+        }
+        .DoublePress(i) => {
+            s.pressed = .None
+            if s.selected.len() <= 1 { s.press_tile(i, false, false); s.open(.QuickLook) } else { s.copy_code(false) }
+        }
+        .MenuAt(at) => {
+            if at is .Some(i) && i < s.tiles.len() {
+                if !s.selected.contains(s.tiles[i].id) { s.press_tile(i, false, false) }
+                s.effects.push(.Popup(.Grid))
+            }
+        }
+        .Pull(x, y) => {
+            if s.pressed is .Some(i) && i < s.tiles.len() && (std.f32.max(x - s.press_x, s.press_x - x) > 4.0 || std.f32.max(y - s.press_y, s.press_y - y) > 4.0) {
+                let ids = s.drag_ids(s.tiles[i].id)
+                s.pressed = .None
+                s.dragging = .Some(Dragging { ids: ids.clone() })
+                s.effects.push(.DragOut(ids))
+            }
+        }
+        .Release => {
+            // A plain click on one of several picked tiles picks just that one.
+            if s.pressed is .Some(i) && i < s.tiles.len() && s.selected.len() > 1 && s.anchor != .Some(i) { s.press_tile(i, false, false) }
+            s.pressed = .None
+        }
+        .Hover(at) => s.hover = at
+        .Scroll(by) => { s.scroll += by; s.clamp_scroll(); s.hover = .None }
+        .ScrollTo(y) => { s.scroll = y; s.clamp_scroll() }
+        .Step(step, extend) => s.move_cursor(step, extend)
+        .Escape => {
+            if s.filter_open { s.filter_open = false } else if !s.search.value.is_empty() { s.set_search("") } else { s.select_none() }
+        }
+        .Look => { if s.modal == .Some(.QuickLook) { s.modal = .None } else if s.single() is .Some(_) { s.open(.QuickLook) } }
+        .SetZoom(z) => s.set_zoom(z)
+
+        .ToggleFilters => s.filter_open = !s.filter_open
+        .Toggle(c) => {
+            match c {
+                .Kind(k) => s.filter.kinds = flip(s.filter.kinds, k)
+                .Style(x) => s.filter.styles = flip(s.filter.styles, x)
+                .Tag(id) => s.filter.tags = flip(s.filter.tags, id)
+            }
+            s.scroll = 0.0
+            s.refresh_grid()
+        }
+        .SetSize(r) => { s.filter.size = r; s.scroll = 0.0; s.refresh_grid() }
+        .ClearFilters => { s.filter = viyal.core.Filter {}; s.refresh_grid() }
+        .AskSmart => { s.smart_name.set(""); s.open(.NewSmart); s.effects.push(.Focus(.SmartName)) }
+        .SaveSmart => s.save_smart()
+
+        .SetPreview(b) => s.preview_bg = b
+        .ToggleSource => s.show_source = !s.show_source
+        .RemoveTag(name) => s.remove_tag_named(name, s.selection())
+
+        .ExportSvg => s.export.svg = !s.export.svg
+        .ExportPng => s.export.png = !s.export.png
+        .ExportScale(i) => s.export.scales[i] = !s.export.scales[i]
+        .RunExport => s.run_export()
+        .CloseModal => { s.modal = .None; s.focus = .None }
+        .Nothing | .Wake => ()
+        .Boot => { s.jobs.push(.Sidebar); s.refresh_grid() }
+        .Close => { s.save_name(); s.save_notes(); s.effects.push(.Quit) }
+        .AskEmptyTrash => s.open(.EmptyTrash)
+        .EmptyTrash => { s.modal = .None; s.jobs.push(.EmptyTrash) }
+        .Install(prefix, name) => {
+            if s.iconify.installing is .None {
+                s.iconify.installing = .Some(Installing { prefix: prefix.clone(), progress: viyal.core.Progress { done: 0, total: 0 } })
+                s.jobs.push(.Fetch { prefix, name })
+            }
+        }
+
+        .DropNote(id) => s.drop_note(id)
+        .UndoNote(id) => { s.drop_note(id); s.undo_last() }
+
+        .PaneGrab(p, x) => {
+            match p {
+                .Sidebar => s.sidebar_w = std.num.clamp(x, 180.0, 320.0)
+                .Inspector => s.inspector_w = std.num.clamp(s.width - x, 240.0, 400.0)
+            }
+            s.clamp_scroll()
+        }
+        .MoveWindow => s.effects.push(.MoveWindow)
+        .ZoomWindow => s.effects.push(.ZoomWindow)
+        .Resized(w, h) => { s.width = w; s.height = h; s.clamp_scroll() }
+
+        .Got(r) => s.take(move r)
+        .Dark(on) => s.dark = on
+        .CheckQuietly => { if s.update is .None { s.jobs.push(.CheckUpdate { manual: false }) } }
+        .Refocus => { if s.want_focus is .Some(f) { s.effects.push(.Focus(f)) } }
+        .DragOver => s.drag_over = true
+        .DragHover(t) => { if s.drag_over { s.drop_target = t } }
+        .DragLeave => { s.drag_over = false; s.drop_target = .None }
+        .Dropped(paths) => { let t = s.drop_target; s.dropped_on(t, paths) }
+        .DragEnded(took) => {
+            // Still set when the icons went to another app, not back onto the window.
+            if s.dragging is .Some(d) && took { s.touch(d.ids) }
+            s.dragging = .None
+            s.drag_over = false
+            s.drop_target = .None
+        }
+        .Pasted(text) => {
+            let raw: [u8] = text
+            if viyal.svg.looks_like_svg(raw) {
+                s.importing = .Some(viyal.core.Progress { done: 0, total: 1 })
+                s.jobs.push(.ImportSvg(text.clone(), s.import_target()))
+            }
+        }
+        .Chosen(paths) => s.import_paths(paths)
+        .ExportInto(dir) => { s.export.busy = true; s.jobs.push(.Export(s.selection(), dir, s.export_options())) }
+    }
+}
+
+/// Changes big enough to say so, with Undo at hand.
+fn is_noted(label: str) -> bool {
+    match label {
+        "Move to Trash" | "Add to Group" | "Remove from Group" | "Move" | "Put Back" => true
+        _ => false
+    }
+}
+
+/// Takes in a finished job.
+fn State.take(mut s: State, move r: Reply) {
+    match move r {
+        .Sidebar(d) => {
+            s.sets = d.sets.clone()
+            s.groups = d.groups.clone()
+            s.tags = d.tags.clone()
+            s.smart = d.smart.clone()
+            s.totals = d.totals
+            // A deleted set, group, tag or collection can't stay selected.
+            let here: Option<Target> = match s.scope {
+                .Set(id) => .Some(Target.Set(id))
+                .Group(id) => .Some(Target.Group(id))
+                .Tag(id) => .Some(Target.Tag(id))
+                .Smart(id) => .Some(Target.Smart(id))
+                _ => .None
+            }
+            if here is .Some(t) && s.name_of(t) is .None { s.set_scope(.All) }
+        }
+        .Grid { generation, tiles } => {
+            // When a newer search has started, this answer is stale.
+            if s.query_gen != generation { return }
+            s.set_tiles(move tiles)
+            s.load_detail()
+        }
+        .Detail(d) => {
+            if s.single() != .Some(d.icon.id) { return }
+            let same = s.detail is .Some(old) && old.icon.id == d.icon.id
+            if !same || (s.detail is .Some(old) && old.icon.name != d.icon.name) { s.name_edit.set(d.icon.name) }
+            if !same || (s.focus != .Some(.Note) && s.notes_text() != d.icon.notes) { s.load_notes(d.icon.notes) }
+            if !same { s.tag_edit.set("") }
+            s.detail = .Some(move d)
+        }
+        .NoDetail(why) => { s.detail = .None; s.note("Couldn't load this icon", .Some(why), false) }
+        .Applied(label, inverse) => {
+            let noted = !inverse.is_noop() && is_noted(label)
+            s.remember(move inverse)
+            s.refresh()
+            if noted { s.note(label, .None, true) }
+        }
+        .Undone(inverse) => { s.redo.push(move inverse); s.refresh() }
+        .Redone(inverse) => { s.undo.push(move inverse); s.refresh() }
+        .Tagged(tag, ids) => s.apply(.AddTag(tag, ids))
+        .Moved(before) => {
+            s.remember(.MoveSets(before))
+            s.refresh()
+            s.note("Moved", .None, true)
+        }
+        .Emptied(n) => {
+            // Those icons are gone for good, so undo can't bring them back.
+            let kept: Vec<viyal.core.Change> = []
+            for c in s.undo { if !(c is .Restore(_)) { kept.push(c.clone()) } }
+            s.undo = move kept
+            s.redo = []
+            s.refresh()
+            s.note(if n == 1 { "Deleted 1 icon" } else { "Deleted $n icons" }, .None, false)
+        }
+        .GroupMade(id) => { s.unfold(.Groups); s.start_rename(.Group(id), "New Group"); s.jobs.push(.Sidebar) }
+        .SetMade(id) => { s.unfold(.Sets); s.start_rename(.Set(id), "New Set"); s.jobs.push(.Sidebar) }
+        .Changed => s.refresh()
+        .SetDeleted(trashed) => {
+            s.remember(.Restore(trashed))
+            s.refresh()
+            s.note("Set deleted", .Some("Its icons are in the Trash."), true)
+        }
+        .SmartSaved(id) => {
+            s.modal = .None
+            s.unfold(.Smart)
+            // The collection now holds the filter, so start it clean.
+            s.filter = viyal.core.Filter {}
+            s.search.set("")
+            s.jobs.push(.Sidebar)
+            // Not in the sidebar's list yet, so name it here to keep it selected.
+            s.scope = .Smart(id)
+            s.scroll = 0.0
+            s.select_none()
+            s.refresh_grid()
+        }
+        .Touched => { if s.scope == .Recent { s.refresh_grid() }; s.jobs.push(.Sidebar) }
+        .Importing(p) => s.importing = .Some(p)
+        .Imported(r) => s.imported(r)
+        .ImportFailed(why) => { s.importing = .None; s.note("Import failed", .Some(why), false) }
+        .Exported { files, dir, ids } => {
+            s.export.busy = false
+            if s.modal == .Some(.Export) { s.modal = .None }
+            s.note(if files == 1 { "Exported 1 file" } else { "Exported $files files" }, .Some(dir), false)
+            s.touch(ids)
+        }
+        .ExportFailed(why) => {
+            s.export.busy = false
+            if s.modal == .Some(.Export) { s.modal = .None }
+            s.note("Export failed", .Some(why), false)
+        }
+        .Code { text, count, jsx, ids } => {
+            if count == 0 { s.note("PNG icons can't be copied as code", .None, false); return }
+            let what = if jsx { "JSX" } else { "SVG" }
+            s.effects.push(.Copy(text))
+            s.note(if count == 1 { "Copied $what" } else { "Copied $count icons as $what" }, .None, false)
+            s.touch(ids)
+        }
+        .Collections(sets) => { s.iconify.sets = move sets; s.iconify.phase = .Ready }
+        .CollectionsFailed(why) => { if s.iconify.sets.is_empty() { s.iconify.phase = .Failed(why) } }
+        .Installing(p) => { if s.iconify.installing is .Some(now) && now.prefix == p.prefix { s.iconify.installing = .Some(move p) } }
+        .Fetched(name, d) => s.jobs.push(.Install(name, move d))
+        .Installed(name, done) => {
+            s.iconify.installing = .None
+            let r = done.report
+            let title = if r.updated > 0 && r.added == 0 { "Updated $name" } else { "Added $name" }
+            s.note(title, .Some("${r.icon_ids.len()} icons"), false)
+            if s.modal == .Some(.Iconify) { s.modal = .None }
+            s.jobs.push(.Sidebar)
+            s.scope = .Set(done.set)
+            s.scroll = 0.0
+            s.select_none()
+            s.refresh_grid()
+        }
+        .InstallFailed(what, why) => { s.iconify.installing = .None; s.note(what, .Some(why), false) }
+        .Painted(_) | .Idle => ()
+        .Update(news) => s.take_update(move news)
+        .Closed(why) => { s.error = .Some(why); s.loaded = true }
+        .Failed(what, why) => s.note(what, .Some(why), false)
+    }
+}

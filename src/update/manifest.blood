@@ -1,0 +1,117 @@
+/// The update feed: `latest.json` on the newest GitHub release names the new build, and each
+/// download in it is signed with our Ed25519 key.
+namespace viyal.update
+
+pub const APP: str = "viyal"
+pub const ARTIFACT: str = "desktop"
+pub const CHANNEL: str = "stable"
+/// The build for this Mac. Both entries of the feed name the same universal app.
+pub const TARGETS: [str; 2] = ["darwin-aarch64", "darwin-x86_64"]
+
+/// One download in the feed.
+@derive(Eq)
+pub struct Target {
+    pub key: str
+    pub url: str
+    pub size: u64
+    pub sha256: str
+    pub signature: str
+}
+
+@derive(Eq)
+pub struct Manifest {
+    /// Goes up with every release, so an old feed can't be replayed.
+    pub sequence: u64
+    pub version: str
+    pub targets: Vec<Target>
+}
+
+/// Reads a feed, refusing one that's for another app or channel.
+pub fn parse(text: str) -> Manifest fails { std.json.Bad, Refused } {
+    let raw: [u8] = text
+    let c = std.json.Cursor.new(raw)
+    let names: [(str, str); 3] = [("app", APP), ("artifact", ARTIFACT), ("channel", CHANNEL)]
+    if c.u64_or("schema", 0)? != 1 { fail Refused { why: "the feed's format isn't known" } }
+    for (key, want) in names {
+        if c.str_or(key, "")? != want { fail Refused { why: "the feed is for another app" } }
+    }
+    let r = c.field("release")?
+    let out = Manifest { sequence: c.u64_or("sequence", 0)?, version: r.str_or("version", "")?, targets: [] }
+    let targets = r.field("targets")?
+    while targets.next_field()? is .Some(f) {
+        let t = f.value
+        out.targets.push(Target {
+            key: f.key_str()?, url: t.str_or("url", "")?, size: t.u64_or("size", 0)?
+            sha256: t.str_or("sha256", "")?.lower(), signature: t.str_or("signature", "")?
+        })
+    }
+    out
+}
+
+/// An update that failed a check.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+/// What a target's signature covers: every field that matters, each closed with a NUL.
+pub fn signed_text(m: Manifest, t: Target) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let fields: [str; 10] = [
+        "rune-update-v1", "target", APP, ARTIFACT, CHANNEL, "${m.sequence}", m.version.clone(), t.key.clone(), "${t.size}", "sha256:${t.sha256}"
+    ]
+    for f in fields {
+        out.push_str(f)
+        out.push(0u8)
+    }
+    out
+}
+
+/// True when `t` carries a signature made with the key whose public half is `key`.
+pub fn is_signed(m: Manifest, t: Target, key: [u8; 32]) -> bool {
+    let raw: [u8] = t.signature
+    let sig = (try std.enc.base64_decode_vec(raw, .Standard)).ok() ?? []
+    sig.len() == 64 && std.crypto.ed25519_verify_bytes(key, signed_text(m, t), sig) is .Valid
+}
+
+pub fn sign(m: Manifest, t: Target, seed: [u8; 32]) -> str {
+    std.enc.base64_str(std.crypto.ed25519_sign_bytes(seed, signed_text(m, t)), .Standard)
+}
+
+pub fn to_json(m: Manifest) -> str {
+    let targets: str = ""
+    let first = true
+    for t in m.targets {
+        if !first { targets.push(",") }
+        first = false
+        targets.push("\n      ${std.json.encode(t.key)}: {\n        \"url\": ${std.json.encode(t.url)},\n        \"size\": ${t.size},\n")
+        targets.push("        \"sha256\": ${std.json.encode(t.sha256)},\n        \"signature\": ${std.json.encode(t.signature)}\n      }")
+    }
+    let head = "{\n  \"schema\": 1,\n  \"app\": \"$APP\",\n  \"artifact\": \"$ARTIFACT\",\n  \"channel\": \"$CHANNEL\",\n  \"sequence\": ${m.sequence},\n"
+    "$head  \"release\": {\n    \"version\": ${std.json.encode(m.version)},\n    \"rollout_percent\": 100,\n    \"targets\": {$targets\n    }\n  }\n}\n"
+}
+
+/// 32 bytes written as 64 hex digits.
+pub fn key_from_hex(hex: str) -> Option<[u8; 32]> {
+    let bytes = (try std.enc.hex_decode_vec(hex.trim())).ok()?
+    if bytes.len() != 32 { return .None }
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { key[i] = bytes[i] }
+    .Some(key)
+}
+
+/// True when version `a` is newer than `b`, both `major.minor.patch`.
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = numbers(a)
+    let y = numbers(b)
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+fn numbers(v: str) -> [u64; 3] {
+    let out: [u64; 3] = [0u64; 3]
+    let i: u64 = 0
+    for part in v.split(".") {
+        if i < 3 { out[i] = (try std.num.parse_u64(part)).ok() ?? 0 }
+        i += 1
+    }
+    out
+}

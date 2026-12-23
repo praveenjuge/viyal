@@ -1,0 +1,154 @@
+/// Reads what the index stores about an icon: size, viewBox, stroke vs fill and colours.
+namespace viyal.svg
+
+/// How an icon is drawn.
+@derive(Copy, Eq)
+pub enum Style { Stroke, Fill, Mixed }
+
+pub fn Style.as_str(s: Style) -> str {
+    match s {
+        .Stroke => "stroke"
+        .Fill => "fill"
+        .Mixed => "mixed"
+    }
+}
+
+pub fn Style.parse(s: str) -> Option<Style> {
+    match s {
+        "stroke" => .Some(.Stroke)
+        "fill" => .Some(.Fill)
+        "mixed" => .Some(.Mixed)
+        _ => .None
+    }
+}
+
+pub struct SvgFacts {
+    /// `min-x min-y width height`, from the viewBox or the root's width and height.
+    pub view_box: [f32; 4]
+    /// Intrinsic size in CSS pixels.
+    pub width: f32
+    pub height: f32
+    pub style: Style
+    /// Distinct explicit colours, lower-cased (`currentColor` and `none` excluded).
+    pub colors: Vec<str>
+}
+
+const SHAPES: [str; 9] = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "use"]
+
+pub fn facts_of(root: Element) -> SvgFacts {
+    let w = parse_length(root.attr("width") ?? "")
+    let h = parse_length(root.attr("height") ?? "")
+    let view_box: [f32; 4] = parse_view_box(root.attr("viewBox") ?? "") ?? [0.0, 0.0, w ?? 24.0, h ?? 24.0]
+    let paint = Paint {}
+    walk_paint(root, Inherited { fill: .Some("black") }, mut paint)
+    let style: Style = if !paint.stroke { .Fill } else if paint.fill { .Mixed } else { .Stroke }
+    SvgFacts { view_box, width: w ?? view_box[2], height: h ?? view_box[3], style, colors: paint.colors }
+}
+
+struct Paint {
+    fill: bool = false
+    stroke: bool = false
+    colors: Vec<str> = []
+}
+
+struct Inherited {
+    fill: Option<str> = .None
+    stroke: Option<str> = .None
+    no_width: bool = false
+}
+
+fn style_decl(el: Element, name: str) -> Option<str> {
+    for decl in (el.attr("style")?).split(";") {
+        if (try decl.find(":")) is .Ok(i) {
+            if decl[..i].trim() == name { return .Some(decl[i + 1..].trim()) }
+        }
+    }
+    .None
+}
+
+/// A property from `style="..."`, or else from the attribute of that name.
+pub fn prop(el: Element, name: str) -> Option<str> {
+    if style_decl(el, name) is .Some(v) { return .Some(v.clone()) }
+    if el.attr(name) is .Some(v) { return .Some(v.trim()) }
+    .None
+}
+
+fn note_all(el: Element, mut colors: Vec<str>) {
+    note_color(prop(el, "fill") ?? "", mut colors)
+    note_color(prop(el, "stroke") ?? "", mut colors)
+    note_color(prop(el, "stop-color") ?? "", mut colors)
+    for child in el.children {
+        if !child.is_text() { note_all(child, mut colors) }
+    }
+}
+
+fn walk_paint(el: Element, move inh: Inherited, mut out: Paint) {
+    let name = el.local()
+    if name == "defs" || name == "clipPath" || name == "mask" || name == "symbol" {
+        // Painting inside these is counted where it is used, not here; but record colours.
+        note_all(el, mut out.colors)
+        return
+    }
+    if prop(el, "fill") is .Some(f) { inh.fill = .Some(f.clone()) }
+    if prop(el, "stroke") is .Some(s) { inh.stroke = .Some(s.clone()) }
+    if prop(el, "stroke-width") is .Some(w) {
+        let digits = if w.ends_with("px") { w[..w.len() - 2].clone() } else { w.clone() }
+        inh.no_width = (parse_f64(digits) ?? 1.0) == 0.0
+    }
+    if one_of(SHAPES, name) {
+        let fill = inh.fill.clone() ?? "none"
+        if !is_none(fill) {
+            // An open line has nothing to fill.
+            if name != "line" { out.fill = true }
+            note_color(fill, mut out.colors)
+        }
+        let stroke = inh.stroke.clone() ?? "none"
+        if !is_none(stroke) && !inh.no_width {
+            out.stroke = true
+            note_color(stroke, mut out.colors)
+        }
+    }
+    for child in el.children {
+        if !child.is_text() { walk_paint(child, inh.clone(), mut out) }
+    }
+}
+
+fn is_none(v: str) -> bool {
+    std.text.eq_ignore_ascii_case(v, "none") || std.text.eq_ignore_ascii_case(v, "transparent")
+}
+
+fn note_color(v: str, mut colors: Vec<str>) {
+    let lower = v.trim().ascii_lower_str()
+    if lower.is_empty() || is_none(lower) || lower == "currentcolor" || lower == "inherit" || lower.starts_with("url(") { return }
+    let canon = canonical_hex(lower)
+    if !colors.contains(canon) { colors.push(canon) }
+}
+
+/// `#abc` is `#aabbcc`; `black` and `white` become hex so they count once.
+fn canonical_hex(v: str) -> str {
+    if v == "black" { return "#000000" }
+    if v == "white" { return "#ffffff" }
+    if v.starts_with("#") && v.len() == 4 && v.is_char_boundary(2) && v.is_char_boundary(3) {
+        let r = v[1..2]
+        let g = v[2..3]
+        let b = v[3..4]
+        return "#$r$r$g$g$b$b"
+    }
+    v.clone()
+}
+
+pub fn parse_view_box(v: str) -> Option<[f32; 4]> {
+    let parts = v.replace(",", " ").split_whitespace()
+    if parts.len() < 4 { return .None }
+    let vb: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4 { vb[i] = parse_f64(parts[i])?.to_f32() }
+    if vb[2] > 0.0 && vb[3] > 0.0 { .Some(vb) } else { .None }
+}
+
+fn parse_length(v: str) -> Option<f32> {
+    let s = v.trim()
+    if s.ends_with("%") { return .None }
+    let end = s.rskip_bytes(s.len()) { c => std.text.is_ascii_alpha(c) }
+    let n = parse_f64(s[..end].trim())?.to_f32()
+    if n > 0.0 { .Some(n) } else { .None }
+}

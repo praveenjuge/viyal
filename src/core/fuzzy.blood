@@ -1,0 +1,70 @@
+/// Typo-tolerant search: when a word matches nothing, try the library's words that are one or
+/// two edits away (`arow` finds `arrow`).
+namespace viyal.core
+
+struct Near {
+    word: str
+    distance: u64
+}
+
+/// Every word of three letters or more in icon and tag names, sorted.
+fn load_vocab(mut db: Db) -> Vec<str> needs { Sqlite } fails { Error } {
+    let names = db.all("SELECT name FROM icons WHERE deleted_at IS NULL UNION SELECT name FROM tags", []) { r => r.text(0) }?
+    let out: Vec<str> = []
+    for name in names {
+        for w in words(name) {
+            if w.len() >= 3 { out.push(w.clone()) }
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Library words within the allowed edit distance of `word`, closest first, at most 8.
+fn near(vocab: [str], word: str) -> Vec<str> {
+    let max: u64 = if std.text.char_count(word) >= 6 { 2 } else { 1 }
+    let hits: Vec<Near> = []
+    for w in vocab {
+        if apart(w.len(), word.len()) > max { continue }
+        if distance(word, w, max) is .Some(d) { hits.push(Near { word: w.clone(), distance: d }) }
+    }
+    // The list is already alphabetical, and the sort keeps that order within a distance.
+    hits.sort_by { a, b => std.Ord.cmp(a.distance, b.distance) }
+    let out: Vec<str> = []
+    for h in hits {
+        if out.len() < 8 { out.push(h.word.clone()) }
+    }
+    out
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Optimal string alignment distance (insert, delete, substitute, swap neighbours), or `None`
+/// once it exceeds `max`.
+fn distance(a: str, b: str, max: u64) -> Option<u64> {
+    let xs: Vec<std.text.Char> = []
+    for c in a.chars() { xs.push(c) }
+    let ys: Vec<std.text.Char> = []
+    for c in b.chars() { ys.push(c) }
+    let m = ys.len()
+    if apart(xs.len(), m) > max { return .None }
+    let before: Vec<u64> = Vec.filled(m + 1, 0)
+    let prev: Vec<u64> = []
+    for j in 0..m + 1 { prev.push(j) }
+    for i in 1..xs.len() + 1 {
+        let row: Vec<u64> = [i]
+        let least = i
+        for j in 1..m + 1 {
+            let cost: u64 = if xs[i - 1] == ys[j - 1] { 0 } else { 1 }
+            let v = std.num.min(std.num.min(prev[j], row[j - 1]) + 1, prev[j - 1] + cost)
+            if i > 1 && j > 1 && xs[i - 1] == ys[j - 2] && xs[i - 2] == ys[j - 1] { v = std.num.min(v, before[j - 2] + 1) }
+            row.push(v)
+            least = std.num.min(least, v)
+        }
+        if least > max { return .None }
+        before = move prev
+        prev = move row
+    }
+    if prev[m] <= max { .Some(prev[m]) } else { .None }
+}

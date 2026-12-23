@@ -1,0 +1,134 @@
+/// What the grid shows: a scope from the sidebar plus search text and filters.
+/// Smart collections store a `Filter` as JSON.
+namespace viyal.core
+
+/// The sidebar row the grid is showing.
+@derive(Eq, Copy)
+pub enum Scope {
+    All
+    Recent
+    Trash
+    Set(i64)
+    Group(i64)
+    Tag(i64)
+    Smart(i64)
+}
+
+@derive(Eq, Copy)
+pub enum SizeRange {
+    Any
+    /// Up to 16 px.
+    Small
+    /// 17 to 32 px.
+    Medium
+    /// Over 32 px.
+    Large
+}
+
+pub const SIZE_RANGES: [SizeRange; 4] = [.Any, .Small, .Medium, .Large]
+
+pub fn SizeRange.label(s: SizeRange) -> str {
+    match s {
+        .Any => "Any Size"
+        .Small => "16 px and Under"
+        .Medium => "17–32 px"
+        .Large => "Over 32 px"
+    }
+}
+
+fn SizeRange.key(s: SizeRange) -> str {
+    match s {
+        .Any => "Any"
+        .Small => "Small"
+        .Medium => "Medium"
+        .Large => "Large"
+    }
+}
+
+fn SizeRange.bounds(s: SizeRange) -> Option<(f64, f64)> {
+    match s {
+        .Any => .None
+        .Small => .Some((0.0, 16.0))
+        .Medium => .Some((16.0001, 32.0))
+        .Large => .Some((32.0001, 1e300))
+    }
+}
+
+/// Search text plus filters. Empty fields don't filter.
+@derive(Eq)
+pub struct Filter {
+    pub text: str = ""
+    pub sets: Vec<i64> = []
+    pub kinds: Vec<Kind> = []
+    pub styles: Vec<viyal.svg.Style> = []
+    pub tags: Vec<i64> = []
+    pub size: SizeRange = .Any
+}
+
+pub fn Filter.is_empty(f: Filter) -> bool { f.text.trim().is_empty() && f.active_count() == 0 }
+
+/// Filters other than the search text, for the filter button's badge.
+pub fn Filter.active_count(f: Filter) -> u64 {
+    let n: u64 = 0
+    if !f.sets.is_empty() { n += 1 }
+    if !f.kinds.is_empty() { n += 1 }
+    if !f.styles.is_empty() { n += 1 }
+    if !f.tags.is_empty() { n += 1 }
+    if f.size != .Any { n += 1 }
+    n
+}
+
+pub fn Filter.to_json(f: Filter) -> str {
+    let kinds: Vec<str> = []
+    for k in f.kinds { kinds.push(k.ext()) }
+    let styles: Vec<str> = []
+    for s in f.styles { styles.push(s.as_str()) }
+    "{\"text\":${std.json.encode(f.text)},\"sets\":${std.json.encode(f.sets)},\"kinds\":${std.json.encode(kinds)},\"styles\":${std.json.encode(styles)},\"tags\":${std.json.encode(f.tags)},\"size\":\"${f.size.key()}\"}"
+}
+
+/// Reads a saved filter; anything unreadable is an empty filter.
+pub fn Filter.from_json(s: str) -> Filter {
+    match (try read_filter(s)) {
+        .Ok(f) => f
+        .Err(_) => Filter {}
+    }
+}
+
+/// Combines a smart collection's saved filter with what the user typed on top.
+pub fn Filter.merged(f: Filter, extra: Filter) -> Filter {
+    let text = if f.text.trim().is_empty() { extra.text.clone() }
+        else if extra.text.trim().is_empty() { f.text.clone() }
+        else { "${f.text} ${extra.text}" }
+    Filter {
+        text
+        sets: if extra.sets.is_empty() { f.sets.clone() } else { extra.sets.clone() }
+        kinds: if extra.kinds.is_empty() { f.kinds.clone() } else { extra.kinds.clone() }
+        styles: if extra.styles.is_empty() { f.styles.clone() } else { extra.styles.clone() }
+        tags: if extra.tags.is_empty() { f.tags.clone() } else { extra.tags.clone() }
+        size: if extra.size == .Any { f.size } else { extra.size }
+    }
+}
+
+fn read_filter(s: str) -> Filter fails { std.json.Bad } {
+    let raw: [u8] = s
+    let c = std.json.Cursor.new(raw)
+    let out = Filter {}
+    if c.opt_str("text")? is .Some(t) { out.text = t.clone() }
+    if c.get_field("sets")? is .Some(v) { out.sets = v.decode<Vec<i64>>()? }
+    if c.get_field("tags")? is .Some(v) { out.tags = v.decode<Vec<i64>>()? }
+    if c.get_field("kinds")? is .Some(v) {
+        for k in v.decode<Vec<str>>()? {
+            if Kind.parse(k) is .Some(kind) { out.kinds.push(kind) }
+        }
+    }
+    if c.get_field("styles")? is .Some(v) {
+        for k in v.decode<Vec<str>>()? {
+            if viyal.svg.Style.parse(k) is .Some(style) { out.styles.push(style) }
+        }
+    }
+    let size = c.opt_str("size")? ?? "Any"
+    for r in SIZE_RANGES {
+        if r.key() == size { out.size = r }
+    }
+    out
+}

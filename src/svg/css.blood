@@ -1,0 +1,105 @@
+/// `<style>` blocks for the renderer: simple selectors are folded into each element's `style`.
+namespace viyal.svg
+
+struct Rule {
+    /// One compound selector: `*`, `path`, `.a`, `#b` or `path.a.b`.
+    tag: str
+    id: str
+    classes: Vec<str>
+    weight: u64
+    decls: str
+}
+
+/// Copies every matching rule into `style`, after the element's own declarations. Lookups take
+/// the first match, so inline style wins, then the most specific rule, then the latest one.
+fn apply_stylesheets(mut root: Element) {
+    let css: str = ""
+    collect_css(root, mut css)
+    if css.is_empty() { return }
+    let rules = parse_css(css)
+    if rules.is_empty() { return }
+    rules.reverse()
+    rules.sort_by { a, b => b.weight.cmp(a.weight) }
+    apply_rules(mut root, rules)
+}
+
+fn collect_css(el: Element, mut css: str) {
+    if el.local() == "style" {
+        for child in el.children { css.push(child.text) }
+        return
+    }
+    for child in el.children { collect_css(child, mut css) }
+}
+
+fn parse_css(raw: str) -> Vec<Rule> {
+    let css = strip_comments(raw.replace("&gt;", ">").replace("&amp;", "&"))
+    let out: Vec<Rule> = []
+    let at: u64 = 0
+    while (try css.find_from("{", at)) is .Ok(open) {
+        let close = (try css.find_from("}", open)).ok() ?? css.len()
+        for selector in css[at..open].clone().split(",") {
+            if compound(selector.trim(), css[open + 1..close].trim()) is .Some(rule) { out.push(rule.clone()) }
+        }
+        if close >= css.len() { break }
+        at = close + 1
+    }
+    out
+}
+
+fn strip_comments(css: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while (try css.find_from("/*", at)) is .Ok(i) {
+        out.push(css[at..i])
+        let .Ok(end) = (try css.find_from("*/", i + 2)) else { return out }
+        at = end + 2
+    }
+    out.push(css[at..])
+    out
+}
+
+/// Reads a selector without combinators, attributes or pseudo-classes; others are skipped.
+fn compound(sel: str, decls: str) -> Option<Rule> {
+    if sel.is_empty() || decls.is_empty() { return .None }
+    let rule = Rule { tag: "", id: "", classes: [], weight: 0, decls: decls.clone() }
+    let i: u64 = 0
+    while i < sel.len() {
+        let kind = sel.byte(i)
+        let from = if kind == '.' || kind == '#' { i + 1 } else { i }
+        let end = sel.skip_bytes(from) { c => std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c >= 128 || c == '*' }
+        if end == from { return .None }
+        let name = sel[from..end].clone()
+        if kind == '.' {
+            rule.classes.push(name)
+            rule.weight += 100
+        } else if kind == '#' {
+            rule.id = name
+            rule.weight += 10_000
+        } else if i == 0 {
+            if name != "*" {
+                rule.tag = name
+                rule.weight += 1
+            }
+        } else { return .None }
+        i = end
+    }
+    .Some(rule)
+}
+
+fn apply_rules(mut el: Element, rules: [Rule]) {
+    if el.is_text() { return }
+    let style = el.attr("style") ?? ""
+    let classes = (el.attr("class") ?? "").split_whitespace()
+    let id = el.attr("id") ?? ""
+    let name = el.local()
+    let changed = false
+    for r in rules {
+        if (r.tag.is_empty() || r.tag == name) && (r.id.is_empty() || r.id == id) && !r.classes.any({ c => !classes.contains(c) }) {
+            style.push(";")
+            style.push(r.decls)
+            changed = true
+        }
+    }
+    if changed { el.set_attr("style", style) }
+    for child in mut el.children { apply_rules(mut child, rules) }
+}
