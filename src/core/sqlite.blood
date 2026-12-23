@@ -57,37 +57,35 @@ fn maybe_text(v: Option<str>) -> Value {
     }
 }
 
-/// One result row.
-pub struct Row {
-    cells: Vec<Value>
+/// The result row a statement is on. It reads each column as it's asked for, so it's only good
+/// until the next step.
+@derive(Copy)
+pub struct Row { stmt: u64 }
+
+const INTEGER: i32 = 1
+const REAL: i32 = 2
+const TEXT: i32 = 3
+
+fn Row.opt_int(r: Row, i: i32) -> Option<i64> needs { Sqlite } {
+    let kind = Sqlite.column_type(r.stmt, i)
+    if kind == INTEGER || kind == REAL { .Some(Sqlite.column_int(r.stmt, i)) } else { .None }
 }
 
-fn Row.opt_int(r: Row, i: u64) -> Option<i64> {
-    match r.cells[i] {
-        .Int(n) => .Some(n)
-        .Real(x) => .Some(x.to_i64())
-        _ => .None
-    }
+fn Row.int(r: Row, i: i32) -> i64 needs { Sqlite } { r.opt_int(i) ?? 0 }
+
+fn Row.real(r: Row, i: i32) -> f64 needs { Sqlite } {
+    let kind = Sqlite.column_type(r.stmt, i)
+    if kind == INTEGER || kind == REAL { Sqlite.column_real(r.stmt, i) } else { 0.0 }
 }
 
-fn Row.int(r: Row, i: u64) -> i64 { r.opt_int(i) ?? 0 }
-
-fn Row.real(r: Row, i: u64) -> f64 {
-    match r.cells[i] {
-        .Int(n) => n.to_f64()
-        .Real(x) => x
-        _ => 0.0
-    }
+fn Row.opt_text(r: Row, i: i32) -> Option<str> needs { Sqlite } {
+    if Sqlite.column_type(r.stmt, i) != TEXT { return .None }
+    // The text comes first: asking for it can change how many bytes there are.
+    let from = Sqlite.column_text(r.stmt, i)
+    .Some(copy_text(from, Sqlite.column_bytes(r.stmt, i).to_u64()))
 }
 
-fn Row.opt_text(r: Row, i: u64) -> Option<str> {
-    match r.cells[i] {
-        .Text(s) => .Some(s.clone())
-        _ => .None
-    }
-}
-
-fn Row.text(r: Row, i: u64) -> str { r.opt_text(i) ?? "" }
+fn Row.text(r: Row, i: i32) -> str needs { Sqlite } { r.opt_text(i) ?? "" }
 
 /// An open database and its prepared statements.
 pub struct Db {
@@ -115,9 +113,17 @@ fn open_db(path: str) -> Db needs { Sqlite } fails { Error } {
     db
 }
 
+/// Text up to this long, which takes in names and hashes, is copied by way of the stack.
+const SHORT: u64 = 64
+
 /// Copies `len` bytes of C memory at `from` as text.
 fn copy_text(from: u64, len: u64) -> str needs { Sqlite } {
     if from == 0 || len == 0 { return "" }
+    if len <= SHORT {
+        let buf: [u8; 64] = [0; 64]
+        let _ = Sqlite.copy(mut buf, from, std.ffi.CSize.from_u64(len))
+        return std.text.from_utf8_lossy(buf[..len])
+    }
     let buf: Vec<u8> = Vec.filled(len, 0)
     let _ = Sqlite.copy(mut buf, from, std.ffi.CSize.from_u64(len))
     std.text.from_utf8_lossy(buf)
@@ -214,7 +220,7 @@ fn Db.all<T: std.Portable>(mut db: Db, sql: str, args: [Value], map: |Row| -> T 
     let out: Vec<T> = []
     let rc = Sqlite.step(stmt)
     while rc == ROW {
-        out.push(map(read_row(stmt)))
+        out.push(map(Row { stmt }))
         rc = Sqlite.step(stmt)
     }
     let why = if rc == DONE { "" } else { db.message() }
@@ -234,22 +240,6 @@ fn Db.last_id(db: Db) -> i64 needs { Sqlite } { Sqlite.last_insert_rowid(db.hand
 fn finish(stmt: u64) needs { Sqlite } {
     let _ = Sqlite.reset(stmt)
     let _ = Sqlite.clear(stmt)
-}
-
-fn read_row(stmt: u64) -> Row needs { Sqlite } {
-    let cells: Vec<Value> = []
-    for i in 0i32..Sqlite.column_count(stmt) {
-        cells.push(match Sqlite.column_type(stmt, i) {
-            1 => .Int(Sqlite.column_int(stmt, i))
-            2 => .Real(Sqlite.column_real(stmt, i))
-            3 => {
-                let from = Sqlite.column_text(stmt, i)
-                Value.Text(copy_text(from, Sqlite.column_bytes(stmt, i).to_u64()))
-            }
-            _ => .Null
-        })
-    }
-    Row { cells }
 }
 
 /// What follows the first `;` outside quotes. Enough for the scripts this app runs.

@@ -1,0 +1,89 @@
+/// Benchmarks for the paths people wait on: `blood bench`. Files and the database are left out,
+/// since the disk would drown the rest; `import 5000 SVGs quickly` times those.
+namespace viyal.bench
+
+const ICONS: u64 = 64
+const TILES: u64 = 50_000
+
+/// What a benchmark returns: whether it did any work. A total would change with how often it ran,
+/// and `--compare` wants the same answer every time.
+fn did(n: u64) -> u64 { std.num.min(n, 1) }
+
+fn icons() -> Vec<str> { [viyal.core.fixture_svg(i) for i in 0..ICONS] }
+
+/// Cleaning and measuring one imported icon.
+pub fn bench_process(mut b: std.perf.Bencher) -> u64 {
+    let all = icons()
+    let i: u64 = 0
+    let n: u64 = 0
+    while b.step() {
+        if (try viyal.svg.process(all[i % ICONS])) is .Ok(p) { n += p.optimized.len() }
+        i += 1
+    }
+    did(n)
+}
+
+/// Drawing one icon as the grid shows it.
+pub fn bench_rasterize(mut b: std.perf.Bencher) -> u64 {
+    let all = icons()
+    let i: u64 = 0
+    let n: u64 = 0
+    while b.step() {
+        if (try viyal.svg.rasterize(all[i % ICONS], 112)) is .Ok(r) { n += r.rgba.len() }
+        i += 1
+    }
+    did(n)
+}
+
+fn tiles(count: u64) -> Vec<viyal.core.Tile> {
+    let out: Vec<viyal.core.Tile> = Vec.with_capacity(count)
+    for i in 0..count {
+        let hash: str = ""
+        for k in 0..4u64 { hash.push_hex_u64((i + k).wrapping_mul(0x9E37_79B9_7F4A_7C15), 16) }
+        out.push(viyal.core.Tile { id: i.to_i64() + 1, name: viyal.core.fixture_name(i), hash, kind: .Svg, mono: true })
+    }
+    out
+}
+
+fn big() -> viyal.app.State {
+    let s = viyal.app.State.new("/tmp/Library.viyal")
+    s.set_tiles(tiles(TILES))
+    s
+}
+
+/// Taking in the answer to a search that matched 50,000 icons.
+pub fn bench_set_tiles(mut b: std.perf.Bencher) -> u64 {
+    let s = big()
+    let all = tiles(TILES)
+    let n: u64 = 0
+    while b.step() {
+        s.set_tiles(all.clone())
+        n += s.tiles.len()
+    }
+    did(n)
+}
+
+/// Which pictures the window wants, asked on every turn of the loop.
+pub fn bench_wanted(mut b: std.perf.Bencher) -> u64 {
+    let s = big()
+    let n: u64 = 0
+    while b.step() { n += s.wanted().len() }
+    did(n)
+}
+
+/// Building and laying out the window while it scrolls.
+pub fn bench_draw(mut b: std.perf.Bencher) -> u64 {
+    let s = big()
+    let w = ui.Scene.open<viyal.app.Msg>(4096, s.width, s.height)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let n: u64 = 0
+    while b.step() {
+        viyal.app.update(mut s, .Scroll(9.0))
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => s.view(mut v) })
+        n += 1
+    }
+    w.close()
+    did(n)
+}

@@ -83,7 +83,6 @@ test "originals stay byte for byte and scripts are stripped" {
         assert lib.original_svg_text(icon)? == Option.Some(evil.clone())
         let optimized = lib.svg_text(icon)? ?? ""
         assert !optimized.contains("script") && !optimized.contains("onclick")
-        assert std.sys.Fs.exists(lib.thumb_path(icon))?
         // The hash names the file, so existing libraries keep finding theirs.
         assert icon.hash == hash_hex(evil)
         assert hash_hex("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
@@ -96,25 +95,28 @@ test "bad files are reported, not fatal" {
         let dir = std.test.TempDir.with_prefix("viyal")?
         defer std.test.TempDir.close_quiet(move dir)
         let lib = open(dir.path())?
+        // Its size still reads, so only drawing it shows it's cut short.
+        let png = viyal.svg.encode_png(viyal.svg.rasterize(PLAIN, 48)?)?
         let huge: Vec<u8> = Vec.filled(viyal.svg.MAX_ICON_BYTES + 1, ' ')
-        let r = lib.add([bytes_item("good", PLAIN), bytes_item("text", "hello"), bytes_item("huge", huge)], Target {}) { _ => () }?
+        let r = lib.add([bytes_item("good", PLAIN), bytes_item("text", "hello"), bytes_item("huge", huge), bytes_item("damaged", png[..png.len() / 2])], Target {}) { _ => () }?
         assert r.added == 1
-        assert r.failed.len() == 2
+        assert r.failed.len() == 3
         assert r.failed[0].name == "text"
+        assert r.failed[2].name == "damaged"
         lib.close()
     }
 }
 
-test "png icons import with size and thumbnail" {
+test "png icons import with their size" {
     provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("viyal")?
         defer std.test.TempDir.close_quiet(move dir)
         let lib = open(dir.path())?
-        let png = viyal.svg.thumbnail_png(PLAIN, true, 48)?
+        let png = viyal.svg.encode_png(viyal.svg.rasterize(PLAIN, 48)?)?
         let r = lib.add([bytes_item("square", png)], Target {}) { _ => () }?
         let icon = lib.icon(r.icon_ids[0])?
         assert icon.kind == .Png && icon.width == 48.0 && icon.height == 48.0
-        assert std.sys.Fs.exists(lib.thumb_path(icon))?
+        assert !std.sys.Fs.exists("${lib.root()}/thumbs")?
         assert lib.export_path(icon) == lib.original_path(icon)
         lib.close()
     }

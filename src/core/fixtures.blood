@@ -64,7 +64,6 @@ pub fn write_fixtures(dir: str, count: u64) needs { std.sys.Fs } fails { std.sys
     for i in 0..count {
         let sub = "$dir/${fixture_set(i)}"
         if i < SETS.len() * 7 { std.sys.Fs.make_dir_all(sub)? }
-        let svg: [u8] = fixture_svg(i)
-        std.sys.Fs.write("$sub/${fixture_name(i).replace(" ", "-")}-$i.svg", svg.to_vec())?
+        std.sys.Fs.write_atomic("$sub/${fixture_name(i).replace(" ", "-")}-$i.svg", fixture_svg(i))?
     }
 }

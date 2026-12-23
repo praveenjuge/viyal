@@ -52,11 +52,6 @@ pub fn png_size(png: [u8]) -> Option<(u32, u32)> {
     .Some((h.w, h.h))
 }
 
-/// A `side`-pixel PNG thumbnail of an SVG or PNG icon.
-pub fn thumbnail_png(bytes: [u8], is_svg: bool, side: u32) -> Vec<u8> fails { SvgError } {
-    encode_png(if is_svg { rasterize(bytes, side)? } else { rasterize_png(bytes, side)? })?
-}
-
 /// Encodes a raster as PNG.
 pub fn encode_png(move r: Raster) -> Vec<u8> fails { SvgError } {
     match (try image.png_encode(image.Image { w: r.width, h: r.height, pixels: move r.rgba })) {

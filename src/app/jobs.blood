@@ -212,9 +212,7 @@ fn library_work(job: Job, mut lib: viyal.core.Library, send: |move Reply| -> ())
 fn detail_of(mut lib: viyal.core.Library, id: i64) -> Detail needs { viyal.core.Sqlite, std.sys.Fs } fails { viyal.core.Error } {
     let icon = lib.icon(id)?
     let set: Option<str> = .None
-    if icon.set_id is .Some(sid) {
-        for x in lib.sets()? { if x.id == sid { set = .Some(x.name.clone()) } }
-    }
+    if icon.set_id is .Some(sid) { set = lib.set_name(sid)? }
     let size = icon.bytes
     if (try std.sys.Fs.stat(lib.original_path(icon))) is .Ok(m) { size = m.len.to_i64() }
     let svg = (try lib.svg_text(icon)).ok() ?? .None
@@ -224,7 +222,7 @@ fn detail_of(mut lib: viyal.core.Library, id: i64) -> Detail needs { viyal.core.
 }
 
 fn export_icons(mut lib: viyal.core.Library, ids: [i64], dir: str, options: viyal.export.Options) -> u64
-    needs { viyal.core.Sqlite, std.sys.Fs } fails { viyal.core.Error } {
+    needs { viyal.core.Sqlite, std.sys.Fs, std.tasks.Tasks } fails { viyal.core.Error } {
     let sets = lib.sets()?
     let list: Vec<viyal.export.Icon> = []
     for icon in lib.icons(ids)? {

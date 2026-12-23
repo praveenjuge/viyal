@@ -271,22 +271,15 @@ pub fn State.note(mut s: State, title: str, body: Option<str>, undo: bool) {
 }
 
 pub fn State.drop_note(mut s: State, id: u64) {
-    let kept: Vec<Note> = []
-    for n in s.notes { if n.id != id { kept.push(n.clone()) } }
-    s.notes = move kept
+    s.notes.retain { n => n.id != id }
 }
 
 /// Lets go of notes whose time is up, and says when the next one is due.
 pub fn State.expire_notes(mut s: State) -> Option<u64> {
-    let kept: Vec<Note> = []
+    let now = s.now
+    s.notes.retain { n => n.until > now }
     let next: Option<u64> = .None
-    for n in s.notes {
-        if n.until > s.now {
-            next = .Some(std.num.min(next ?? n.until, n.until))
-            kept.push(n.clone())
-        }
-    }
-    if kept.len() != s.notes.len() { s.notes = move kept }
+    for n in s.notes { next = .Some(std.num.min(next ?? n.until, n.until)) }
     next
 }
 
@@ -294,7 +287,7 @@ pub fn State.remember(mut s: State, move inverse: viyal.core.Change) {
     if inverse.is_noop() { return }
     s.undo.push(move inverse)
     s.redo = []
-    if s.undo.len() > UNDO_LIMIT { s.undo = s.undo[1..].to_vec() }
+    if s.undo.len() > UNDO_LIMIT { let _ = try s.undo.remove(0) }
 }
 
 pub fn State.group_name(s: State, id: i64) -> Option<str> {
@@ -351,9 +344,7 @@ pub fn State.typing(s: State) -> bool {
 pub fn State.folded(s: State, x: Section) -> bool { s.collapsed.contains(x) }
 
 pub fn State.unfold(mut s: State, x: Section) {
-    let kept: Vec<Section> = []
-    for c in s.collapsed { if c != x { kept.push(c) } }
-    s.collapsed = move kept
+    s.collapsed.retain { c => c != x }
 }
 
 /// The notes text as it stands in the editor.

@@ -40,12 +40,12 @@ test "jsx compiles under tsc" {
 }
 
 test "export writes svg and png scales with colour" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("viyal")?
         defer std.test.TempDir.close_quiet(move dir)
         let arrow: [u8] = ARROW
         let icon = Icon { name: "arrow right", set: "Lucide", is_svg: true, bytes: arrow.to_vec() }
-        let photo = Icon { name: "photo", set: "Mine", is_svg: false, bytes: viyal.svg.thumbnail_png(ARROW, true, 96)? }
+        let photo = Icon { name: "photo", set: "Mine", is_svg: false, bytes: viyal.svg.encode_png(viyal.svg.rasterize(ARROW, 96)?)? }
         let opts = Options { png: true, size: 32, color: .Some("#ff0000"), pattern: "{set}-{name}" }
         let files = export([icon.clone(), icon.clone(), photo], dir.path(), opts)?
         for want in [

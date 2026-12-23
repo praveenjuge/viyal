@@ -19,14 +19,25 @@ fn library_worker(root: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel
     match (try viyal.core.open(root)) {
         .Err(e) => post(done, .Closed(e.message()))
         .Ok(lib) => {
+            let waiting = std.VecDeque.new<Job>()
             loop {
-                let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+                if waiting.is_empty() { waiting.push_back(jobs.recv() catch { std.sync.ChannelClosed {} => break }) }
+                while move jobs.try_recv() is .Ok(j) { waiting.push_back(move j) }
+                let .Some(job) = waiting.pop_front() else { continue }
+                if is_stale(job, waiting) { continue }
                 let r = run_library(job, mut lib) { move r => post(done, move r) }
                 post(done, move r)
             }
             lib.close()
         }
     }
+}
+
+/// Whether a newer search is already waiting: fast typing asks again before the last answer.
+fn is_stale(job: Job, waiting: std.VecDeque<Job>) -> bool {
+    if !(job is .Grid { .. }) { return false }
+    for i in 0..waiting.len() { if waiting.get(i) is .Some(.Grid { .. }) { return true } }
+    false
 }
 
 fn network_worker(at: Places, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Reply>)
@@ -140,14 +151,14 @@ fn drag_dir() -> str needs { std.sys.Env } {
 }
 
 /// Named copies of icons' files for dragging out, and the SVG text when it's just one.
-fn State.drag_files(s: State, ids: [i64]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Env } {
+fn State.drag_files(s: State, ids: [i64]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
     let dir = drag_dir()
     let _ = try std.sys.Fs.make_dir_all(dir)
     let used = std.Set.new<str>()
-    let out: Vec<str> = []
+    let todo: Vec<(str, str)> = []
     let text: str = ""
     for id in ids {
-        if out.len() == 500 { break }
+        if todo.len() == 500 { break }
         let .Some(t) = s.tile_of(id) else { continue }
         let from = viyal.core.export_file(s.root, t.hash, t.kind)
         let base = viyal.export.slug(t.name)
@@ -158,18 +169,21 @@ fn State.drag_files(s: State, ids: [i64]) -> (Vec<str>, str) needs { std.sys.Fs,
             n += 1
         }
         let _ = used.insert(name.clone())
-        let to = "$dir/$name"
-        // Left there by an earlier drag.
-        let _ = try std.sys.Fs.remove(to)
-        if (try std.sys.Fs.copy_file(from, to)) is .Ok(_) { out.push(to) }
         if ids.len == 1 && t.kind == .Svg { text = (try std.sys.Fs.read_text(from)).ok() ?? "" }
+        todo.push((move from, "$dir/$name"))
     }
-    (out, text)
+    // The pointer waits for this, so it runs on every core.
+    let copied = std.tasks.par_map_dynamic(todo, 4) { t =>
+        // Left there by an earlier drag.
+        let _ = try std.sys.Fs.remove(t.1)
+        (try std.sys.Fs.copy_file(t.0, t.1)) is .Ok(_)
+    }
+    ([todo[i].1.clone() for i in 0..todo.len() if copied[i]], text)
 }
 
 /// Does an effect with the window, and says what came of it.
 fn perform(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, e: Effect) -> Option<Msg>
-    needs { ui.WindowHost, ui.desktop.Host, viyal.native.Bridge, std.sys.Fs, std.sys.Env } {
+    needs { ui.WindowHost, ui.desktop.Host, viyal.native.Bridge, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
     match e {
         .Copy(text) => { let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.clipboard_write(text) } } }
         .Paste => {
@@ -248,8 +262,8 @@ pub fn run(root: str) needs { ui.WindowHost, ui.desktop.Host, std.tasks.Tasks, O
             }
             loop {
                 let got = done.try_recv()
-                let .Ok(reply) = got else { break }
-                match reply {
+                let .Ok(reply) = move got else { break }
+                match move reply {
                     .Painted(p) => {
                         let _ = asked.remove(p.key)
                         upload(mut r, mut s, p)
@@ -257,13 +271,13 @@ pub fn run(root: str) needs { ui.WindowHost, ui.desktop.Host, std.tasks.Tasks, O
                         kept.push(Painted { key: p.key.clone(), alias: p.alias.clone(), width: 0, height: 0, rgba: [] })
                     }
                     .Idle => network_busy -= 1
-                    _ => inbox.push(.Got(reply))
+                    other => inbox.push(.Got(move other))
                 }
             }
             // Effects can answer with messages, which can have effects of their own.
             loop {
                 let todo = std.mem.replace(mut inbox, [])
-                for m in todo { let _ = r.send(mut s, ui.app.MAIN, m.clone(), { mut s, move m, mut c => handle(mut s, move m, mut c) }) }
+                for m in move todo { let _ = r.send(mut s, ui.app.MAIN, move m, { mut s, move m, mut c => handle(mut s, move m, mut c) }) }
                 let effects = std.mem.replace(mut s.effects, [])
                 for e in effects { if perform(mut r, s, e) is .Some(m) { inbox.push(m) } }
                 if inbox.is_empty() { break }
@@ -271,11 +285,11 @@ pub fn run(root: str) needs { ui.WindowHost, ui.desktop.Host, std.tasks.Tasks, O
             let notes = s.notes.len()
             let _ = s.expire_notes()
             if s.notes.len() != notes { r.invalidate(ui.app.MAIN) }
-            for j in std.mem.replace(mut s.jobs, []) {
+            for j in move std.mem.replace(mut s.jobs, []) {
                 match j.lane() {
-                    .Library => { let _ = library.try_send(j.clone()) }
-                    .Network => { network_busy += 1; let _ = network.try_send(j.clone()) }
-                    .Paint => { let _ = painters.try_send(j.clone()) }
+                    .Library => { let _ = library.try_send(move j) }
+                    .Network => { network_busy += 1; let _ = network.try_send(move j) }
+                    .Paint => { let _ = painters.try_send(move j) }
                 }
             }
             upload_glyphs(mut r, mut s)

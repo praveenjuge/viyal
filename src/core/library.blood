@@ -5,7 +5,6 @@
 ///   index.sqlite
 ///   originals/ab/abcdef….svg   byte-for-byte what was imported
 ///   optimized/ab/abcdef….svg   sanitized + optimized, used for copy, drag and export
-///   thumbs/ab/abcdef….png      128 px thumbnails for the grid
 /// ```
 ///
 /// The app keeps the `Library` on one background thread and sends it requests.
@@ -80,7 +79,7 @@ pub struct Icon {
 
 const ICON_SQL: str = "SELECT id, hash, set_id, name, kind, width, height, view_box, style, color_count, bytes, notes, created_at, used_at, deleted_at FROM icons WHERE id = ?1"
 
-fn icon_of(r: Row) -> Icon {
+fn icon_of(r: Row) -> Icon needs { Sqlite } {
     Icon {
         id: r.int(0), hash: r.text(1), set_id: r.opt_int(2), name: r.text(3), kind: Kind.parse(r.text(4)) ?? .Svg
         width: r.real(5), height: r.real(6), view_box: r.opt_text(7), style: viyal.svg.Style.parse(r.text(8))
@@ -88,7 +87,7 @@ fn icon_of(r: Row) -> Icon {
     }
 }
 
-/// What a grid tile needs: enough to draw the thumbnail and label without another query.
+/// What a grid tile needs: enough to draw the icon and label without another query.
 @derive(Eq)
 pub struct Tile {
     pub id: i64
@@ -156,7 +155,7 @@ fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000
 
 /// Opens or creates the library folder at `root`.
 pub fn open(root: str) -> Library needs { Sqlite, std.sys.Fs } fails { Error } {
-    for dir in ["originals", "optimized", "thumbs"] { io(try std.sys.Fs.make_dir_all("$root/$dir"))? }
+    for dir in ["originals", "optimized"] { io(try std.sys.Fs.make_dir_all("$root/$dir"))? }
     let db = open_db("$root/index.sqlite")?
     errdefer db.close()
     db.script("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000;")?
@@ -169,8 +168,9 @@ pub fn Library.close(mut lib: Library) needs { Sqlite } { lib.db.close() }
 pub fn Library.root(lib: Library) -> str { lib.root.clone() }
 
 pub fn Library.icon(mut lib: Library, id: i64) -> Icon needs { Sqlite } fails { Error } {
-    match lib.db.one(ICON_SQL, [.Int(id)], icon_of)? {
-        .Some(i) => i.clone()
+    let found = lib.db.one(ICON_SQL, [.Int(id)]) { r => icon_of(r) }?
+    match move found {
+        .Some(i) => i
         .None => fail .NotFound
     }
 }
@@ -178,7 +178,7 @@ pub fn Library.icon(mut lib: Library, id: i64) -> Icon needs { Sqlite } fails { 
 /// Loads several icons at once, in the order of `ids` (missing ids are skipped).
 pub fn Library.icons(mut lib: Library, ids: [i64]) -> Vec<Icon> needs { Sqlite } fails { Error } {
     let out: Vec<Icon> = []
-    for id in ids { out.append_move(lib.db.all(ICON_SQL, [.Int(id)], icon_of)?) }
+    for id in ids { out.append_move(lib.db.all(ICON_SQL, [.Int(id)]) { r => icon_of(r) }?) }
     out
 }
 
@@ -198,7 +198,6 @@ pub fn Library.original_path(lib: Library, icon: Icon) -> str { original_file(li
 /// The file used for drag, copy and export: the optimized SVG, or the PNG itself.
 pub fn Library.export_path(lib: Library, icon: Icon) -> str { export_file(lib.root, icon.hash, icon.kind) }
 
-pub fn Library.thumb_path(lib: Library, icon: Icon) -> str { thumb_file(lib.root, icon.hash) }
 
 /// The optimized SVG text (`None` for PNG icons).
 pub fn Library.svg_text(lib: Library, icon: Icon) -> Option<str> needs { std.sys.Fs } fails { Error } {
@@ -208,8 +207,7 @@ pub fn Library.svg_text(lib: Library, icon: Icon) -> Option<str> needs { std.sys
 
 /// Marks icons as used now, for the Recent list.
 pub fn Library.touch(mut lib: Library, ids: [i64]) needs { Sqlite, std.sys.Clock } fails { Error } {
-    let now = now_ms()
-    for id in ids { let _ = lib.db.run("UPDATE icons SET used_at = ?1 WHERE id = ?2", [.Int(now), .Int(id)])? }
+    let _ = lib.each("UPDATE icons SET used_at = ?1 WHERE id = ?2", now_ms(), ids, false)?
 }
 
 pub fn Library.totals(mut lib: Library) -> Totals needs { Sqlite } fails { Error } {

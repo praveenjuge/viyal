@@ -10,14 +10,15 @@ struct Near {
 /// Every word of three letters or more in icon and tag names, sorted.
 fn load_vocab(mut db: Db) -> Vec<str> needs { Sqlite } fails { Error } {
     let names = db.all("SELECT name FROM icons WHERE deleted_at IS NULL UNION SELECT name FROM tags", []) { r => r.text(0) }?
-    let out: Vec<str> = []
+    // Big libraries repeat the same few words, so drop the repeats before sorting.
+    let seen: Set<str> = []
     for name in names {
-        for w in words(name) {
-            if w.len() >= 3 { out.push(w.clone()) }
+        for w in move words(name) {
+            if w.len() >= 3 && !seen.contains(w) { let _ = seen.insert(move w) }
         }
     }
+    let out = seen.items()
     out.sort()
-    out.dedup()
     out
 }
 
@@ -43,6 +44,8 @@ fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
 /// Optimal string alignment distance (insert, delete, substitute, swap neighbours), or `None`
 /// once it exceeds `max`.
 fn distance(a: str, b: str, max: u64) -> Option<u64> {
+    // The standard one counts bytes, which only for ASCII are letters.
+    if a.is_ascii() && b.is_ascii() { return std.text.damerau_levenshtein(a, b, max) }
     let xs: Vec<std.text.Char> = []
     for c in a.chars() { xs.push(c) }
     let ys: Vec<std.text.Char> = []

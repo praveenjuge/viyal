@@ -110,13 +110,13 @@ test "optimized renders like the original" {
     }
 }
 
-test "thumbnails are PNGs" {
-    let png = thumbnail_png(LUCIDE_ARROW, true, 128)?
+test "drawings pack as PNGs and shrink to fit" {
+    let png = encode_png(rasterize(LUCIDE_ARROW, 128)?)?
     assert looks_like_png(png)
     assert png_size(png) == Option.Some((128u32, 128u32))
-    let small = thumbnail_png(png, false, 64)?
+    let small = encode_png(rasterize_png(png, 64)?)?
     assert png_size(small) == Option.Some((64u32, 64u32))
-    assert png_size(thumbnail_png(small, false, 512)?) == Option.Some((64u32, 64u32))
+    assert png_size(encode_png(rasterize_png(small, 512)?)?) == Option.Some((64u32, 64u32))
 }
 
 test "names come from file names" {

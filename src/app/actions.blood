@@ -101,17 +101,11 @@ pub fn State.apply(mut s: State, move change: viyal.core.Change) { s.jobs.push(.
 
 pub fn State.undo_last(mut s: State) {
     s.save_edits()
-    if s.undo.is_empty() { return }
-    let change = s.undo[s.undo.len() - 1].clone()
-    s.undo = s.undo[..s.undo.len() - 1].to_vec()
-    s.jobs.push(.Undo(move change))
+    if move (try s.undo.pop()) is .Ok(change) { s.jobs.push(.Undo(move change)) }
 }
 
 pub fn State.redo_last(mut s: State) {
-    if s.redo.is_empty() { return }
-    let change = s.redo[s.redo.len() - 1].clone()
-    s.redo = s.redo[..s.redo.len() - 1].to_vec()
-    s.jobs.push(.Redo(move change))
+    if move (try s.redo.pop()) is .Ok(change) { s.jobs.push(.Redo(move change)) }
 }
 
 pub fn State.trash_selected(mut s: State) {

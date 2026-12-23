@@ -1,5 +1,5 @@
 /// Where things go: the panes, and the grid's rows and columns. Plain arithmetic, so the views,
-/// the mouse and the thumbnail painter all agree.
+/// the mouse and the icon painter all agree.
 namespace viyal.app
 
 pub const BAR_H: f32 = 48.0

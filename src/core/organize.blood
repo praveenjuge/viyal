@@ -10,6 +10,11 @@ pub fn Library.sets(mut lib: Library) -> Vec<IconSet> needs { Sqlite } fails { E
     }?
 }
 
+/// A set's name, without counting its icons as `sets` does.
+pub fn Library.set_name(mut lib: Library, id: i64) -> Option<str> needs { Sqlite } fails { Error } {
+    lib.db.one("SELECT name FROM sets WHERE id = ?1", [.Int(id)]) { r => r.text(0) }?
+}
+
 pub fn Library.create_set(mut lib: Library, name: str) -> i64 needs { Sqlite } fails { Error } {
     let _ = lib.db.run("INSERT INTO sets (name) VALUES (?1)", [.Text(name.trim().clone())])?
     lib.db.last_id()
@@ -148,16 +153,22 @@ pub fn Library.tag_id(mut lib: Library, name: str) -> i64 needs { Sqlite } fails
 }
 
 pub fn Library.rename_tag(mut lib: Library, id: i64, name: str) needs { Sqlite } fails { Error } {
+    lib.db.begin()?
+    errdefer lib.db.rollback()
     let _ = lib.db.run("UPDATE tags SET name = ?2 WHERE id = ?1", [.Int(id), .Text(name.trim().clone())])?
     let ids = lib.tagged(id)?
     lib.reindex(ids)?
+    lib.db.commit()?
     lib.vocab = .None
 }
 
 pub fn Library.delete_tag(mut lib: Library, id: i64) needs { Sqlite } fails { Error } {
+    lib.db.begin()?
+    errdefer lib.db.rollback()
     let ids = lib.tagged(id)?
     let _ = lib.db.run("DELETE FROM tags WHERE id = ?1", [.Int(id)])?
     lib.reindex(ids)?
+    lib.db.commit()?
     lib.vocab = .None
 }
 
@@ -179,15 +190,16 @@ pub fn Library.remove_tag(mut lib: Library, tag: i64, ids: [i64]) -> Vec<i64> ne
 
 // ----- Smart collections -----
 
-fn smart_of(r: Row) -> Smart { Smart { id: r.int(0), name: r.text(1), filter: Filter.from_json(r.text(2)) } }
+fn smart_of(r: Row) -> Smart needs { Sqlite } { Smart { id: r.int(0), name: r.text(1), filter: Filter.from_json(r.text(2)) } }
 
 pub fn Library.smart_collections(mut lib: Library) -> Vec<Smart> needs { Sqlite } fails { Error } {
-    lib.db.all("SELECT id, name, query FROM smart_collections ORDER BY sort, name COLLATE NOCASE", [], smart_of)?
+    lib.db.all("SELECT id, name, query FROM smart_collections ORDER BY sort, name COLLATE NOCASE", []) { r => smart_of(r) }?
 }
 
 pub fn Library.smart_collection(mut lib: Library, id: i64) -> Smart needs { Sqlite } fails { Error } {
-    match lib.db.one("SELECT id, name, query FROM smart_collections WHERE id = ?1", [.Int(id)], smart_of)? {
-        .Some(s) => s.clone()
+    let found = lib.db.one("SELECT id, name, query FROM smart_collections WHERE id = ?1", [.Int(id)]) { r => smart_of(r) }?
+    match move found {
+        .Some(s) => s
         .None => fail .NotFound
     }
 }
@@ -272,7 +284,7 @@ pub fn Library.empty_trash(mut lib: Library) -> u64 needs { Sqlite, std.sys.Fs }
     for icon in icons {
         let used = lib.db.one("SELECT 1 FROM icons WHERE hash = ?1 LIMIT 1", [.Text(icon.hash.clone())]) { r => r.int(0) }?
         if used is .None {
-            for p in [lib.original_path(icon), optimized_file(lib.root, icon.hash), lib.thumb_path(icon)] { let _ = try std.sys.Fs.remove(p) }
+            for p in [lib.original_path(icon), optimized_file(lib.root, icon.hash), thumb_file(lib.root, icon.hash)] { let _ = try std.sys.Fs.remove(p) }
         }
     }
     doomed.len()

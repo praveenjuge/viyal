@@ -74,12 +74,13 @@ fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
 
 /// Writes every icon into `dir` as `options` says. Names that collide get ` 2`, ` 3` added.
 /// Returns the files written.
-pub fn export(icons: [Icon], dir: str, options: Options) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+pub fn export(icons: [Icon], dir: str, options: Options) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     if (try std.sys.Fs.make_dir_all(dir)) is .Err(e) { fail .Io(e.clone()) }
-    let written: Vec<str> = []
+    // Names depend on the ones before them; the slow part doesn't, so it runs on every core.
     let taken: Set<str> = []
-    for icon in icons {
-        let base = file_stem(options.pattern, icon, options.size)
+    let todo: Vec<(u64, str)> = []
+    for i in 0..icons.len() {
+        let base = file_stem(options.pattern, icons[i], options.size)
         let stem = base.clone()
         let n: u64 = 2
         while taken.contains(stem) {
@@ -87,26 +88,41 @@ pub fn export(icons: [Icon], dir: str, options: Options) -> Vec<str> needs { std
             n += 1
         }
         let _ = taken.insert(stem.clone())
-        let bytes = icon.bytes.clone()
-        if icon.is_svg && options.color is .Some(c) {
-            bytes = []
-            bytes.push_str(viyal.svg.recolor(std.text.from_utf8_lossy(icon.bytes), c))
+        todo.push((i, "$dir/$stem"))
+    }
+    let done = std.tasks.par_map_dynamic(todo, 4) { t => try write_icon(icons[t.0], t.1, options) }
+    let written: Vec<str> = []
+    for r in move done {
+        match move r {
+            .Ok(paths) => written.append_move(paths)
+            .Err(e) => fail e
         }
-        if options.svg && icon.is_svg {
-            let path = "$dir/$stem.svg"
-            save(path, bytes)?
+    }
+    written
+}
+
+/// Writes one icon's files, whose paths start with `stem`.
+fn write_icon(icon: Icon, stem: str, options: Options) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let written: Vec<str> = []
+    let bytes = icon.bytes.clone()
+    if icon.is_svg && options.color is .Some(c) {
+        bytes = []
+        bytes.push_str(viyal.svg.recolor(std.text.from_utf8_lossy(icon.bytes), c))
+    }
+    if options.svg && icon.is_svg {
+        let path = "$stem.svg"
+        save(path, bytes)?
+        written.push(move path)
+    }
+    if options.png || (options.svg && !icon.is_svg) {
+        let scales: Vec<u32> = options.scales.clone()
+        if scales.is_empty() { scales.push(1) }
+        for scale in scales {
+            let side = std.num.max(options.size, 1u32) * scale
+            let png = drawn(if icon.is_svg { try viyal.svg.rasterize(bytes, side) } else { try viyal.svg.rasterize_png(bytes, side) })?
+            let path = if scale == 1 { "$stem.png" } else { "$stem@${scale}x.png" }
+            save(path, png)?
             written.push(move path)
-        }
-        if options.png || (options.svg && !icon.is_svg) {
-            let scales: Vec<u32> = options.scales.clone()
-            if scales.is_empty() { scales.push(1) }
-            for scale in scales {
-                let side = std.num.max(options.size, 1u32) * scale
-                let png = drawn(if icon.is_svg { try viyal.svg.rasterize(bytes, side) } else { try viyal.svg.rasterize_png(bytes, side) })?
-                let path = if scale == 1 { "$dir/$stem.png" } else { "$dir/$stem@${scale}x.png" }
-                save(path, png)?
-                written.push(move path)
-            }
         }
     }
     written
