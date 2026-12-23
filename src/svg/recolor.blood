@@ -1,0 +1,50 @@
+/// Recolouring for export and for the preview.
+namespace viyal.svg
+
+/// Replaces every explicit paint (`fill`, `stroke`, `stop-color`, `color`, and the same in
+/// `style`) with `color`, leaving `none` and `url(#...)` alone. Unpainted roots get `fill` set so
+/// default-black shapes follow too. Returns `svg` unchanged if it doesn't parse.
+pub fn recolor(svg: str, color: str) -> str {
+    match (try parse(svg)) {
+        .Ok(root) => {
+            let out = root.clone()
+            repaint(mut out, color)
+            if !out.has_attr("fill") && !out.has_attr("stroke") { out.set_attr("fill", color) }
+            write(out)
+        }
+        .Err(_) => svg.clone()
+    }
+}
+
+fn is_paint(name: str) -> bool { name == "fill" || name == "stroke" || name == "stop-color" || name == "color" }
+
+fn replaceable(v: str) -> bool {
+    let s = v.trim()
+    !(is_none(s) || s.starts_with("url(") || std.text.eq_ignore_ascii_case(s, "inherit"))
+}
+
+fn repaint(mut el: Element, color: str) {
+    for a in mut el.attrs {
+        if is_paint(a.key) && replaceable(a.value) {
+            a.value = color.clone()
+        } else if a.key == "style" {
+            a.value = repaint_style(a.value, color)
+        }
+    }
+    for child in mut el.children {
+        if !child.is_text() { repaint(mut child, color) }
+    }
+}
+
+fn repaint_style(style: str, color: str) -> str {
+    let decls: Vec<str> = []
+    for d in style.split(";") {
+        let out = d.clone()
+        if (try d.find(":")) is .Ok(i) {
+            let name = d[..i].trim()
+            if is_paint(name) && replaceable(d[i + 1..]) { out = "$name:$color" }
+        }
+        decls.push(out)
+    }
+    std.text.join(decls, ";")
+}

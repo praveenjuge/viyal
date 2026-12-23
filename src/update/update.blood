@@ -1,0 +1,154 @@
+/// In-app updates: check the feed, download and verify the new app in the background, and swap
+/// it in on restart.
+///
+/// Two checks guard every update: the feed must be signed with our Ed25519 key, and the new app
+/// must be signed by our Apple team and notarized. A build that isn't in a `.app` never updates.
+namespace viyal.update
+
+const FEED: str = "https://github.com/praveenjuge/viyal/releases/latest/download/latest.json"
+const BUNDLE_ID: str = "com.praveenjuge.viyal"
+const TEAM_ID: str = "LW385M78LW"
+const APP_FILE: str = "Viyal.app"
+/// Far more than a build has ever weighed.
+const MAX_ZIP: u64 = 256 * 1024 * 1024
+
+/// What a check or an install came to.
+@derive(Eq)
+pub enum News {
+    Latest
+    /// Downloaded and checked; restarting installs it.
+    Ready(str)
+    /// There's a new version, but this copy is somewhere it can't be replaced.
+    MoveFirst(str)
+    Failed(str)
+    /// This copy can't update itself.
+    Disabled
+    /// The new app is in place, and starts once this one quits.
+    Swapped
+}
+
+/// The running `.app`, when there is one.
+pub fn bundle() -> Option<str> needs { std.sys.Process } {
+    let exe = (try std.sys.Process.self_path()).ok()?
+    let end = (try exe.find(".app/Contents/MacOS/")).ok()?
+    .Some(exe[..end + 4].clone())
+}
+
+/// Where downloads wait, under the home folder.
+pub fn updates_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/$BUNDLE_ID/Updates" }
+
+/// Runs a system tool; its output when it succeeded, or what it complained about.
+fn run(argv: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    match (try std.sys.Process.run_status(viyal.core.tool(argv.to_vec()))) {
+        .Ok(out) => {
+            if out.status != std.sys.Exit.Code(0) { fail Refused { why: "${argv[0]}: ${out.stderr.trim()}" } }
+            out.stdout.trim().clone()
+        }
+        .Err(e) => fail Refused { why: "$e" }
+    }
+}
+
+/// Looks for a newer version, and gets it ready to install from `dir`.
+pub fn check(current: str, dir: str) -> News needs { viyal.iconify.Web, std.sys.Fs, std.sys.Process } {
+    let .Some(app) = bundle() else { return .Disabled }
+    match (try prepare(app, current, dir)) {
+        .Ok(news) => news
+        .Err(e) => .Failed(e.why)
+    }
+}
+
+fn prepare(app: str, current: str, dir: str) -> News needs { viyal.iconify.Web, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let text = match (try viyal.iconify.Web.get(FEED)) {
+        .Ok(t) => t
+        .Err(.Http(why)) => fail Refused { why }
+        .Err(.Json(why)) => fail Refused { why }
+    }
+    let read: Option<Manifest> = try parse(text)
+    let .Some(m) = read else { fail Refused { why: "the update feed can't be read" } }
+    let .Some(t) = pick(m) else { fail Refused { why: "the update feed has no build for this Mac" } }
+    let .Some(key) = key_from_hex(PUBLIC_KEY) else { return .Disabled }
+    if !is_signed(m, t, key) { fail Refused { why: "the update feed isn't signed by Viyal" } }
+    if m.sequence < last_sequence(dir) { fail Refused { why: "the update feed is out of date" } }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let _ = try std.sys.Fs.write_atomic("$dir/sequence", "${m.sequence}")
+    if !is_newer(m.version, current) { return .Latest }
+    if !replaceable(app) { return .MoveFirst(m.version) }
+    let staged = "$dir/staged/$APP_FILE"
+    if (try verify_app(staged, m.version)) is .Ok(_) { return .Ready(m.version) }
+    let zip = "$dir/update.zip"
+    if (try viyal.iconify.Web.download(t.url, zip, std.num.min(t.size, MAX_ZIP))) is .Err(e) { fail Refused { why: e.message() } }
+    check_zip(zip, t)?
+    let _ = try std.sys.Fs.remove_tree("$dir/staged")
+    let _ = run(["/usr/bin/ditto", "-x", "-k", zip.clone(), "$dir/staged"])?
+    let _ = try std.sys.Fs.remove(zip)
+    verify_app(staged, m.version)?
+    .Ready(m.version)
+}
+
+fn pick(m: Manifest) -> Option<Target> {
+    for t in m.targets { if t.key == TARGET { return .Some(t.clone()) } }
+    .None
+}
+
+fn last_sequence(dir: str) -> u64 needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$dir/sequence")
+    let n: Option<u64> = try std.num.parse_u64((text ?? "0").trim())
+    n ?? 0
+}
+
+fn check_zip(path: str, t: Target) needs { std.sys.Fs } fails { Refused } {
+    let bytes = match (try std.sys.Fs.read(path)) {
+        .Ok(b) => b
+        .Err(e) => fail Refused { why: "$e" }
+    }
+    if bytes.len() != t.size || std.enc.hex_str(std.crypto.sha256(bytes)) != t.sha256 { fail Refused { why: "the download is damaged" } }
+}
+
+/// The app must carry our Developer ID signature, be notarized, and be the version promised.
+fn verify_app(app: str, version: str) needs { std.sys.Process } fails { Refused } {
+    let got = run(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", "$app/Contents/Info.plist"])?
+    if got != version { fail Refused { why: "the download is another version" } }
+    let ours = "anchor apple generic and identifier \"$BUNDLE_ID\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM_ID\" and notarized"
+    let _ = run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--check-notarization", "-R=$ours", app.clone()])?
+    let _ = run(["/usr/sbin/spctl", "--assess", "--type", "execute", app.clone()])?
+}
+
+fn parent(app: str) -> str {
+    let at = (try app.rfind("/")).ok() ?? 0
+    if at == 0 { "/" } else { app[..at].clone() }
+}
+
+/// False on a disk image, where macOS runs a quarantined copy, and in folders we can't write.
+fn replaceable(app: str) -> bool needs { std.sys.Process } {
+    !app.starts_with("/Volumes/") && !app.contains("/AppTranslocation/") && (try run(["/bin/test", "-w", parent(app)])) is .Ok(_)
+}
+
+/// Swaps the checked app in for the running one and has it start once this one quits.
+pub fn install(version: str, dir: str) -> News needs { std.sys.Fs, std.sys.Process } {
+    let .Some(app) = bundle() else { return .Disabled }
+    match (try swap(app, version, dir)) {
+        .Ok(_) => .Swapped
+        .Err(e) => .Failed(e.why)
+    }
+}
+
+fn swap(app: str, version: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let staged = "$dir/staged/$APP_FILE"
+    let folder = parent(app)
+    // On the app's own disk, so the two renames can't stop halfway through a copy.
+    let next = "$folder/.Viyal-new.app"
+    let old = "$folder/.Viyal-old.app"
+    for p in [next.clone(), old.clone()] { let _ = try std.sys.Fs.remove_tree(p) }
+    let _ = run(["/usr/bin/ditto", staged, next.clone()])?
+    verify_app(next, version)?
+    if (try std.sys.Fs.rename(app, old)) is .Err(e) { fail Refused { why: "$e" } }
+    if (try std.sys.Fs.rename(next, app)) is .Err(e) {
+        let _ = try std.sys.Fs.rename(old, app)
+        fail Refused { why: "$e" }
+    }
+    let _ = try std.sys.Fs.remove_tree("$dir/staged")
+    let _ = run(["/bin/sh", "-c", RELAUNCH, "relaunch", app.clone(), old])?
+}
+
+/// Waits in the background for this process to end, then opens the new app and drops the old.
+const RELAUNCH: str = r#"p=$PPID; (while kill -0 "$p" 2>/dev/null; do sleep 0.2; done; /usr/bin/open "$1"; rm -rf "$2") >/dev/null 2>&1 </dev/null &"#

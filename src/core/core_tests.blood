@@ -1,0 +1,324 @@
+namespace viyal.core
+
+const PLAIN: str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#
+const LINE: str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 4h16"/></svg>"#
+
+fn variant(i: u64) -> str { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M$i 4h16v16H4z\"/></svg>" }
+
+fn import_one(mut lib: Library, name: str, svg: str, target: Target) -> i64
+    needs { Sqlite, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let r = lib.add([bytes_item(name, svg)], target) { _ => () }?
+    r.icon_ids[0]
+}
+
+test "import folder makes sets and groups and dedupes" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open("${dir.path()}/Library.viyal")?
+        let src = "${dir.path()}/Lucide"
+        std.sys.Fs.make_dir_all("$src/arrows/small")?
+        std.sys.Fs.write_atomic("$src/trash.svg", variant(1))?
+        std.sys.Fs.write_atomic("$src/arrows/arrow-right.svg", variant(2))?
+        std.sys.Fs.write_atomic("$src/arrows/small/arrow-left.svg", variant(3))?
+        std.sys.Fs.write_atomic("$src/notes.txt", "skip me")?
+        std.sys.Fs.write_atomic("$src/.hidden.svg", variant(4))?
+
+        let items = collect_paths([src.clone()])
+        assert items.len() == 3
+        let report = lib.add(items, Target {}) { _ => () }?
+        assert report.added == 3 && report.duplicates == 0 && report.sets_created.len() == 1
+
+        let sets = lib.sets()?
+        assert sets.len() == 1
+        assert sets[0].name == "Lucide" && sets[0].count == 3
+        let groups = lib.groups()?
+        let arrows: i64 = 0
+        let small: i64 = 0
+        let above: Option<i64> = .None
+        for g in groups {
+            if g.name == "arrows" { arrows = g.id }
+            if g.name == "small" {
+                small = g.id
+                above = g.parent
+            }
+        }
+        assert above == Option.Some(arrows)
+        // A parent group shows icons from its subgroups too.
+        assert lib.query(.Group(arrows), Filter {})?.len() == 2
+        assert lib.query(.Group(small), Filter {})?.len() == 1
+
+        let again = lib.add(collect_paths([src.clone()]), Target {}) { _ => () }?
+        assert again.added == 0 && again.duplicates == 3
+        assert lib.totals()?.all == 3
+        assert lib.sets()?.len() == 1
+        lib.close()
+    }
+}
+
+test "same content in two sets is stored once" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let a = lib.create_set("A")?
+        let b = lib.create_set("B")?
+        let ia = import_one(mut lib, "box", PLAIN, Target { set: .Some(a) })?
+        let ib = import_one(mut lib, "box", PLAIN, Target { set: .Some(b) })?
+        assert ia != ib
+        let x = lib.icon(ia)?
+        assert lib.export_path(x) == lib.export_path(lib.icon(ib)?)
+        assert std.sys.Fs.list("${lib.root()}/originals/${shard(x.hash)}")?.len() == 1
+        lib.close()
+    }
+}
+
+test "originals stay byte for byte and scripts are stripped" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let evil: str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script>alert(1)</script><path onclick="x()" d="M4 4h16v16H4z"/></svg>"#
+        let icon = lib.icon(import_one(mut lib, "evil", evil, Target {})?)?
+        assert lib.original_svg_text(icon)? == Option.Some(evil.clone())
+        let optimized = lib.svg_text(icon)? ?? ""
+        assert !optimized.contains("script") && !optimized.contains("onclick")
+        assert std.sys.Fs.exists(lib.thumb_path(icon))?
+        // The hash names the file, so existing libraries keep finding theirs.
+        assert icon.hash == hash_hex(evil)
+        assert hash_hex("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+        lib.close()
+    }
+}
+
+test "bad files are reported, not fatal" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let huge: Vec<u8> = Vec.filled(viyal.svg.MAX_ICON_BYTES + 1, ' ')
+        let r = lib.add([bytes_item("good", PLAIN), bytes_item("text", "hello"), bytes_item("huge", huge)], Target {}) { _ => () }?
+        assert r.added == 1
+        assert r.failed.len() == 2
+        assert r.failed[0].name == "text"
+        lib.close()
+    }
+}
+
+test "png icons import with size and thumbnail" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let png = viyal.svg.thumbnail_png(PLAIN, true, 48)?
+        let r = lib.add([bytes_item("square", png)], Target {}) { _ => () }?
+        let icon = lib.icon(r.icon_ids[0])?
+        assert icon.kind == .Png && icon.width == 48.0 && icon.height == 48.0
+        assert std.sys.Fs.exists(lib.thumb_path(icon))?
+        assert lib.export_path(icon) == lib.original_path(icon)
+        lib.close()
+    }
+}
+
+test "search by name, prefix, tag, synonym and typo" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let trash = import_one(mut lib, "trash", variant(1), Target {})?
+        let arrow = import_one(mut lib, "arrow right", variant(2), Target {})?
+        let house = import_one(mut lib, "house", variant(3), Target {})?
+        for (text, want): (str, i64) in [
+            ("arrow", arrow), ("arr", arrow), ("right arrow", arrow), ("delete", trash), ("arow", arrow), ("zebra", 0), ("--", 0)
+        ] {
+            let got = lib.query(.All, Filter { text: text.clone() })?
+            if want == 0 { assert got.is_empty() } else { assert got.len() == 1 && got[0] == want }
+        }
+        let tag = lib.tag_id("navigation")?
+        assert lib.add_tag(tag, [house])? == [house]
+        assert lib.query(.All, Filter { text: "navig" })? == [house]
+        lib.close()
+    }
+}
+
+test "filters combine" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let a = lib.create_set("A")?
+        let b = lib.create_set("B")?
+        let one = import_one(mut lib, "line one", LINE, Target { set: .Some(a) })?
+        let _ = import_one(mut lib, "line two", PLAIN, Target { set: .Some(a) })?
+        let _ = import_one(mut lib, "line three", LINE.replace("M4", "M5"), Target { set: .Some(b) })?
+        let f = Filter { text: "line", sets: [a], styles: [.Stroke], kinds: [.Svg], size: .Medium }
+        assert lib.query(.All, f)? == [one]
+        assert f.active_count() == 4
+        assert lib.query(.All, Filter { size: .Large })?.is_empty()
+        assert Filter.from_json(f.to_json()) == f
+        lib.close()
+    }
+}
+
+test "saved filters read what older versions wrote" {
+    let f = Filter.from_json(r#"{"text":"star","sets":[],"kinds":["svg"],"styles":["stroke"],"tags":[3],"size":"Small"}"#)
+    assert f == Filter { text: "star", kinds: [.Svg], styles: [.Stroke], tags: [3], size: .Small }
+    assert Filter.from_json("{}") == Filter {}
+    assert Filter.from_json("junk") == Filter {}
+}
+
+test "organization persists across reopen" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let icon = import_one(mut lib, "star", PLAIN, Target {})?
+        let group = lib.create_group(.None, "Favourites")?
+        let child = lib.create_group(.Some(group), "Gold")?
+        let _ = lib.add_to_group(child, [icon])?
+        let tag = lib.tag_id("shiny")?
+        let _ = lib.add_tag(tag, [icon])?
+        let smart = lib.create_smart("Shiny stars", Filter { text: "star", tags: [tag] })?
+        let _ = lib.rename_icon(icon, "gold star")?
+        let _ = lib.set_notes(icon, "From the 2026 pack")?
+        lib.close()
+
+        let again = open(dir.path())?
+        let i = again.icon(icon)?
+        assert i.name == "gold star" && i.notes == "From the 2026 pack"
+        assert again.icon_tags(icon)? == ["shiny"]
+        for scope in [Scope.Group(group), Scope.Group(child), Scope.Tag(tag), Scope.Smart(smart)] {
+            assert again.query(scope, Filter {})? == [icon]
+        }
+        assert again.smart_collections()?[0].name == "Shiny stars"
+        again.close()
+    }
+}
+
+test "groups reorder and refuse cycles" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let a = lib.create_group(.None, "A")?
+        let b = lib.create_group(.None, "B")?
+        let c = lib.create_group(.Some(a), "C")?
+        lib.move_group(b, .None, 0)?
+        let top: str = ""
+        for g in lib.groups()? {
+            if g.parent is .None { top.push(g.name) }
+        }
+        assert top == "BA"
+        assert (try lib.move_group(a, .Some(c), 0)) is .Err(_)
+        lib.delete_group(a)?
+        for g in lib.groups()? { assert g.id != c }
+        lib.close()
+    }
+}
+
+test "bulk edits on a thousand icons and undo" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let items: Vec<Item> = []
+        for i in 0..1000u64 { items.push(bytes_item("icon $i", variant(i))) }
+        let ids = lib.add(items, Target {}) { _ => () }?.icon_ids.clone()
+        assert ids.len() == 1000
+        let set = lib.create_set("Moved")?
+        let group = lib.create_group(.None, "Bulk")?
+        let tag = lib.tag_id("bulk")?
+        let moves: Vec<Move> = []
+        for id in ids { moves.push(Move { icon: id, set: .Some(set) }) }
+
+        let started = std.sys.Clock.now()
+        let undo_tag = Change.AddTag(tag, ids.clone()).apply(mut lib)?
+        let undo_move = Change.MoveSets(moves).apply(mut lib)?
+        let undo_group = Change.AddToGroup(group, ids.clone()).apply(mut lib)?
+        assert std.sys.Clock.now() - started < 5_000_000_000
+        for scope in [Scope.Tag(tag), Scope.Set(set), Scope.Group(group)] { assert lib.query(scope, Filter {})?.len() == 1000 }
+
+        let undo_trash = Change.Trash(ids.clone()).apply(mut lib)?
+        assert lib.totals()? == Totals { trash: 1000 }
+        assert lib.query(.Tag(tag), Filter {})?.is_empty()
+        assert lib.query(.Group(group), Filter {})?.is_empty()
+        let _ = undo_trash.apply(mut lib)?
+        assert lib.query(.Group(group), Filter {})?.len() == 1000
+
+        let _ = undo_group.apply(mut lib)?
+        let _ = undo_move.apply(mut lib)?
+        let _ = undo_tag.apply(mut lib)?
+        for scope in [Scope.Tag(tag), Scope.Set(set), Scope.Group(group)] { assert lib.query(scope, Filter {})?.is_empty() }
+        lib.close()
+    }
+}
+
+test "empty trash removes unshared files" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let id = import_one(mut lib, "gone", PLAIN, Target {})?
+        let icon = lib.icon(id)?
+        let _ = lib.trash([id])?
+        assert lib.empty_trash()? == 1
+        assert !std.sys.Fs.exists(lib.original_path(icon))?
+        assert (try lib.icon(id)) is .Err(Error.NotFound)
+        lib.close()
+    }
+}
+
+test "recent lists used icons, newest first" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let a = import_one(mut lib, "a", variant(1), Target {})?
+        let b = import_one(mut lib, "b", variant(2), Target {})?
+        lib.touch([a])?
+        std.sys.Clock.sleep(std.time.millis(5))
+        lib.touch([b])?
+        assert lib.query(.Recent, Filter {})? == [b, a]
+        lib.close()
+    }
+}
+
+test "iconify updates keep tags and groups" {
+    provide { Sqlite, std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let lib = open(dir.path())?
+        let first = lib.install_set("lucide", "Lucide", .Some("1.0"), [SetIcon { name: "box-open", svg: PLAIN, categories: ["Shipping"] }]) { _ => () }?
+        let id = first.report.icon_ids[0]
+        let tag = lib.tag_id("kept")?
+        let _ = lib.add_tag(tag, [id])?
+        assert lib.query(.All, Filter { text: "shipping" })? == [id]
+        let next = lib.install_set("lucide", "Lucide", .Some("1.1"), [SetIcon { name: "box-open", svg: variant(9) }]) { _ => () }?
+        assert next.set == first.set
+        assert next.report.updated == 1 && next.report.icon_ids == [id]
+        assert lib.icon_tags(id)? == ["kept"]
+        assert lib.sets()?[0].version == Option.Some("1.1")
+        lib.close()
+    }
+}
+
+test "typing distance" {
+    assert distance("arow", "arrow", 1) == Option.Some(1u64)
+    assert distance("arrwo", "arrow", 1) == Option.Some(1u64)
+    assert distance("same", "same", 1) == Option.Some(0u64)
+    assert distance("cat", "dog", 2) is .None
+}
+
+
+/// The original SVG text, as imported.
+fn Library.original_svg_text(lib: Library, icon: Icon) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if icon.kind != .Svg { return .None }
+    .Some(read_text(lib.original_path(icon))?)
+}
+
+test "tools give back what they print" {
+    provide { std.sys.Host } {
+        let out = std.sys.Process.run_status(tool(["/bin/echo", "hello"]))?
+        assert out.status == std.sys.Exit.Code(0) && out.stdout == "hello\n"
+    }
+}

@@ -1,0 +1,54 @@
+/// Viyal's colours: a neutral grey ramp with one blue accent, light and dark.
+namespace viyal.app
+
+@derive(Copy)
+pub struct Palette {
+    pub dark: bool
+    /// `0xRRGGBB` of the text colour, for icons painted in it.
+    pub ink: u32
+    pub muted_ink: u32
+    pub page: ui.Color
+    pub card: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    /// Fields, buttons and selected rows, raised off the page.
+    pub control: ui.Color
+    pub control_hover: ui.Color
+    pub control_press: ui.Color
+    pub hover: ui.Color
+    pub track: ui.Color
+    pub accent: ui.Color
+    pub picked: ui.Color
+    pub danger: ui.Color
+    pub scrim: ui.Color
+    pub knob: ui.Color
+    pub clear: ui.Color
+}
+
+pub fn rgb(c: u32, a: f32) -> ui.Color { ui.Color.srgb(((c >> 16) & 255).to_u8(), ((c >> 8) & 255).to_u8(), (c & 255).to_u8(), a) }
+
+/// The window blends in linear light, where thin white or black washes come out much too strong,
+/// so lines, hovers and picks are solid colours.
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            dark, ink: 0xf0f0f2, muted_ink: 0xa3a5ab
+            page: rgb(0x121314, 1.0), card: rgb(0x1c1d20, 1.0), line: rgb(0x2a2b2f, 1.0)
+            text: rgb(0xf0f0f2, 1.0), muted: rgb(0xa3a5ab, 1.0), faint: rgb(0xa3a5ab, 0.7)
+            control: rgb(0x1c1d20, 1.0), control_hover: rgb(0x26272b, 1.0), control_press: rgb(0x2e2f34, 1.0)
+            hover: rgb(0x222327, 1.0), track: rgb(0x34353a, 1.0), accent: rgb(0x4f93f7, 1.0), picked: rgb(0x263245, 1.0)
+            danger: rgb(0xe5484d, 1.0), scrim: rgb(0x000000, 0.45), knob: rgb(0xfafafa, 1.0), clear: rgb(0x000000, 0.0)
+        }
+    } else {
+        Palette {
+            dark, ink: 0x1a1b1e, muted_ink: 0x5f6269
+            page: rgb(0xf0f1f3, 1.0), card: rgb(0xffffff, 1.0), line: rgb(0xdfe0e4, 1.0)
+            text: rgb(0x1a1b1e, 1.0), muted: rgb(0x5f6269, 1.0), faint: rgb(0x5f6269, 0.75)
+            control: rgb(0xffffff, 1.0), control_hover: rgb(0xf6f6f8, 1.0), control_press: rgb(0xe9eaed, 1.0)
+            hover: rgb(0xe8e9ed, 1.0), track: rgb(0xd0d2d8, 1.0), accent: rgb(0x2f7de1, 1.0), picked: rgb(0xdbe8fb, 1.0)
+            danger: rgb(0xd3383e, 1.0), scrim: rgb(0x000000, 0.3), knob: rgb(0xffffff, 1.0), clear: rgb(0x000000, 0.0)
+        }
+    }
+}

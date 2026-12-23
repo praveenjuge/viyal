@@ -1,0 +1,201 @@
+/// Viyal's own small set of controls: buttons, checkboxes, segments, a slider and text fields.
+namespace viyal.app
+
+pub const BODY: f32 = 13.0
+pub const SMALL: f32 = 12.0
+const CONTROL_H: f32 = 28.0
+
+pub fn font(pt: f32, bold: bool) -> ui.Font { ui.Font.sized(pt, if bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) }
+
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, pt: f32, bold: bool, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(pt, bold), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// One line, cut with "…" to fit `w`.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, w: f32, pt: f32, bold: bool, color: ui.Color, align: ui.TextAlign) {
+    let st = v.style(ui.Style { font: font(pt, bold), color: .Some(color), text_align: .Some(align) })
+    v.text_box(key, fit(text, w, pt), .Fixed { pt: w }, .Hug, st)
+}
+
+pub fn gap_w(mut v: ui.View<Msg>, key: str, w: f32) { v.spacer(key, .Fixed { pt: w }, .Fixed { pt: 0.0 }) }
+pub fn gap_h(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fixed { pt: 0.0 }, .Fixed { pt: h }) }
+pub fn push_w(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fill, .Fixed { pt: 0.0 }) }
+pub fn push_h(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fixed { pt: 0.0 }, .Fill) }
+
+pub fn State.glyph(s: State, mut v: ui.View<Msg>, key: str, name: str, muted: bool) {
+    let size = ui.Size { w: GLYPH, h: GLYPH }
+    match s.images.get_cloned(glyph_key(name, muted, s.dark)) {
+        .Some(id) => v.image(key, size, id)
+        .None => v.spacer(key, .Fixed { pt: GLYPH }, .Fixed { pt: GLYPH })
+    }
+    v.decorative()
+}
+
+@derive(Copy, Eq)
+pub enum Look { Normal, Ghost, Danger, Off }
+
+/// How wide a button hugging `label` is.
+pub fn button_w(label: str) -> f32 { (text_width(label, BODY) + 26.0).ceil() }
+
+pub fn button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, look: Look, w: ui.Sizing, move msg: Msg) {
+    let ghost = look is .Ghost
+    let danger = look is .Danger
+    let st = v.style(ui.Style {
+        radius: 7.0
+        font: ui.Font.aligned(BODY, ui.FACE_MEDIUM, .Center)
+        text_align: .Some(.Center)
+        color: .Some(if danger { p.knob } else { p.text })
+        bg: .Some(if danger { p.danger } else if ghost { p.clear } else { p.control })
+        hover_bg: .Some(if danger { p.danger } else if ghost { p.hover } else { p.control_hover })
+        pressed_bg: .Some(if danger { p.danger } else { p.control_press })
+        border_w: if ghost || danger { 0.0 } else { 1.0 }
+        border: .Some(p.line)
+        opacity: if look is .Off { 0.45 } else { 1.0 }
+        transition: .Snap
+    })
+    if look is .Off {
+        v.button_box(key, label, w, .Fixed { pt: CONTROL_H }, st, .Nothing)
+        v.describe(ui.DISABLED, "")
+    } else {
+        v.button_box(key, label, w, .Fixed { pt: CONTROL_H }, st, move msg)
+    }
+}
+
+/// A square button with a glyph on it; `label` is for screen readers.
+pub fn State.icon_button(s: State, mut v: ui.View<Msg>, p: Palette, key: str, glyph: str, label: str, side: f32, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        hit(mut v, p, label, 6.0, move msg)
+        let st = v.style(ui.Style { pad: ui.Insets.all((side - GLYPH) / 2.0) })
+        v.row("face", ui.Box { style: st, h: .Fill }) { mut v => s.glyph(mut v, "icon", glyph, true) }
+    }
+}
+
+/// An invisible button as big as its container, which lights up under the mouse.
+pub fn hit(mut v: ui.View<Msg>, p: Palette, label: str, radius: f32, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius, color: .Some(p.clear), font: ui.Font.sized(0.0, 0u8), bg: .Some(p.clear)
+        hover_bg: .Some(p.hover), pressed_bg: .Some(p.track), transition: .Snap
+    })
+    v.button_box("hit", label, .Fill, .Fill, st, move msg)
+}
+
+pub fn State.checkbox(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label: str, on: bool, move msg: Msg) {
+    let w = 24.0 + (text_width(label, BODY) + 8.0).ceil()
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+        let action = v.scope_id().child("hit")
+        let st = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 3.0, right: 0.0, bottom: 3.0 }, font: font(BODY, false), color: .Some(p.text), bg: .Some(p.clear), hover_bg: .Some(p.clear), pressed_bg: .Some(p.clear), text_align: .Some(.Left) })
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        v.describe_switch(on)
+        v.row("overlay", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let b = v.style(ui.Style { radius: 4.0, border_w: if on { 0.0 } else { 1.0 }, border: .Some(p.track), bg: .Some(if on { p.accent } else { p.control }), focus_for: action, transition: .Snap })
+            v.stack("box", ui.Box { style: b, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                if on { s.glyph(mut v, "mark", "check", false) }
+            }
+        }
+    }
+}
+
+/// A row of choices with one picked. VoiceOver reads `about` after each choice.
+pub fn segments(mut v: ui.View<Msg>, p: Palette, key: str, about: str, labels: [str], picked: u64, w: f32, send: |u64| -> Msg) {
+    let st = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(p.line), pad: ui.Insets.all(1.0) })
+    let each = (w - 2.0) / labels.len.to_f32()
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: CONTROL_H } }) { mut v =>
+        for i in 0..labels.len {
+            let on = i == picked
+            let b = v.style(ui.Style {
+                radius: 6.0, font: ui.Font.aligned(BODY, ui.FACE_REGULAR, .Center), text_align: .Some(.Center)
+                color: .Some(if on { p.text } else { p.muted }), hover_color: .Some(p.text)
+                bg: .Some(if on { p.control_press } else { p.clear }), hover_bg: .Some(if on { p.control_press } else { p.clear })
+                pressed_bg: .Some(p.control_press), transition: .Snap
+            })
+            v.button_box(labels[i], labels[i], .Fixed { pt: each }, .Fill, b, send(i))
+            v.describe(if on { ui.SELECTED } else { 0u8 }, about)
+        }
+    }
+}
+
+const KNOB: f32 = 14.0
+
+pub fn slider(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: f32, lo: f32, hi: f32, w: f32, send: |f32| -> Msg) {
+    let at = std.num.clamp((value - lo) / (hi - lo), 0.0, 1.0)
+    let x = (w - KNOB) * at
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let clear = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(p.clear), pad: ui.Insets.zero() })
+        let step = (hi - lo) / 16.0
+        let more = std.num.min(value + step, hi)
+        let less = std.num.max(value - step, lo)
+        v.button_box("hit", label, .Fill, .Fill, clear, send(more))
+        v.on_key(.Right, ui.Mods {}, send(more))
+        v.on_key(.Up, ui.Mods {}, send(more))
+        v.on_key(.Left, ui.Mods {}, send(less))
+        v.on_key(.Down, ui.Mods {}, send(less))
+        v.on_drag { ev =>
+            let r = std.num.clamp((ev.x - ev.rect.x - KNOB / 2.0) / (ev.rect.w - KNOB), 0.0, 1.0)
+            match ev.kind {
+                .Start | .Move => .Some(send(lo + (hi - lo) * r))
+                _ => .None
+            }
+        }
+        v.describe_u64(0u8, value.to_u64())
+        v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(p.accent) })
+            let rest = v.style(ui.Style { corners: .Capsule, bg: .Some(p.track) })
+            v.rect("fill", ui.Box { style: fill, w: .Fixed { pt: x + KNOB / 2.0 }, h: .Fixed { pt: 4.0 } })
+            v.rect("rest", ui.Box { style: rest, w: .Fill, h: .Fixed { pt: 4.0 } })
+        }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: x, top: 5.0, right: 0.0, bottom: 5.0 } })
+        v.row("top", ui.Box { style: pad, h: .Fill }) { mut v =>
+            v.decorative()
+            let knob = v.style(ui.Style { corners: .Circle, bg: .Some(p.knob), border_w: 0.5, border: .Some(p.line), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 })
+            v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: KNOB }, h: .Fixed { pt: KNOB } })
+        }
+    }
+}
+
+/// How far something has come, from 0 to 1.
+pub fn progress(mut v: ui.View<Msg>, p: Palette, key: str, at: f32, w: f32) {
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(p.track), clip_children: true })
+    v.row(key, ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 4.0 } }) { mut v =>
+        let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(p.accent), transition: .Snap })
+        v.rect("fill", ui.Box { style: fill, w: .Fixed { pt: std.num.max(w * std.num.clamp(at, 0.0, 1.0), 4.0) }, h: .Fill })
+    }
+}
+
+pub fn fraction(p: viyal.core.Progress) -> f32 { if p.total == 0 { 0.0 } else { p.done.to_f32() / p.total.to_f32() } }
+
+/// What a field's keys and focus mean, before the field itself sees them.
+pub fn field_input(f: Field, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Focus => .Send(.Focused(f))
+        .Blur => .Send(.Blurred(f))
+        .Key { key, repeat: _ } => match key {
+            .Enter => .Send(.Commit(f))
+            .Escape => .Send(.CancelField(f))
+            .Down => if f == .Search { .Send(.SearchDown) } else { .Pass }
+            _ => .Pass
+        }
+        _ => .Pass
+    }
+}
+
+/// A text field. The box is `key`; the field inside it is `input`. An empty one shows `hint`.
+pub fn State.field(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label: str, hint: str, f: Field, text: ui.TextField, w: ui.Sizing, glyph: Option<str>) {
+    v.stack(key, ui.Box { w, h: .Fixed { pt: CONTROL_H } }) { mut v =>
+        let left: f32 = if glyph is .Some(_) { 28.0 } else { 9.0 }
+        let id = v.scope_id().child("input")
+        let st = v.style(ui.Style {
+            pad: ui.Insets { left, top: 5.0, right: 8.0, bottom: 5.0 }, radius: 7.0, border_w: 1.0
+            border: .Some(if s.focus == .Some(f) { p.accent } else { p.line })
+            bg: .Some(p.control), color: .Some(if text.value.is_empty() { p.faint } else { p.text }), caret_ink: .Some(p.text), font: font(BODY, false), focus_for: id, transition: .Snap
+        })
+        v.text_field("input", if hint.is_empty() { label } else { hint }, text, .{ w: .Fill, h: .Fill, style: st }) { move c => Msg.Edit(f, move c) }
+        v.on_input { move ev => field_input(f, move ev) }
+        if glyph is .Some(name) {
+            let over = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 6.0, right: 0.0, bottom: 6.0 } })
+            v.row("mark", ui.Box { style: over, h: .Fill }) { mut v => s.glyph(mut v, "icon", name, true) }
+        }
+    }
+}

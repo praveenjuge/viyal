@@ -1,0 +1,125 @@
+/// Turning a scope and filter into an ordered list of icons.
+namespace viyal.core
+
+/// The Recent list keeps this many icons.
+pub const RECENT_LIMIT: i64 = 200
+
+struct Search {
+    sql: str
+    args: Vec<Value>
+}
+
+enum Match {
+    /// No search text.
+    Any
+    /// Text that can match nothing, such as only punctuation.
+    Nothing
+    /// An FTS5 query.
+    Terms(str)
+}
+
+/// Icon ids for `scope` narrowed by `filter`, best matches first when searching, otherwise
+/// by name.
+pub fn Library.query(mut lib: Library, scope: Scope, filter: Filter) -> Vec<i64> needs { Sqlite } fails { Error } {
+    let .Some(s) = lib.search(scope, filter, "i.id")? else { return [] }
+    lib.db.all(s.sql, s.args) { r => r.int(0) }?
+}
+
+/// Like `query`, with what a grid tile shows.
+pub fn Library.query_tiles(mut lib: Library, scope: Scope, filter: Filter) -> Vec<Tile> needs { Sqlite } fails { Error } {
+    let .Some(s) = lib.search(scope, filter, "i.id, i.name, i.hash, i.kind, i.color_count")? else { return [] }
+    lib.db.all(s.sql, s.args) { r =>
+        let kind = Kind.parse(r.text(3)) ?? .Svg
+        Tile { id: r.int(0), name: r.text(1), hash: r.text(2), kind, mono: kind == .Svg && r.int(4) <= 1 }
+    }?
+}
+
+fn Library.search(mut lib: Library, scope: Scope, typed: Filter, select: str) -> Option<Search> needs { Sqlite } fails { Error } {
+    let filter = typed.clone()
+    if scope is .Smart(id) { filter = lib.smart_collection(id)?.filter.merged(typed) }
+    let args: Vec<Value> = []
+    let sql: str = ""
+    let terms = lib.match_expr(filter.text)?
+    if scope is .Group(g) {
+        sql.push("WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT g.id FROM groups g JOIN sub ON g.parent_id = sub.id) ")
+        args.push(.Int(g))
+    }
+    sql.push("SELECT $select FROM icons i ")
+    match terms {
+        .Any => ()
+        .Nothing => return .None
+        .Terms(t) => {
+            sql.push("JOIN (SELECT rowid, bm25(icons_fts, 10.0, 4.0, 1.0) AS rank FROM icons_fts WHERE icons_fts MATCH ?) f ON f.rowid = i.id ")
+            args.push(.Text(t.clone()))
+        }
+    }
+    sql.push(if scope == .Trash { "WHERE i.deleted_at IS NOT NULL " } else { "WHERE i.deleted_at IS NULL " })
+    match scope {
+        .All | .Trash | .Smart(_) => ()
+        .Recent => sql.push("AND i.used_at IS NOT NULL ")
+        .Set(id) => {
+            sql.push("AND i.set_id = ? ")
+            args.push(.Int(id))
+        }
+        .Group(_) => sql.push("AND i.id IN (SELECT icon_id FROM group_icons WHERE group_id IN (SELECT id FROM sub)) ")
+        .Tag(id) => {
+            sql.push("AND i.id IN (SELECT icon_id FROM icon_tags WHERE tag_id = ?) ")
+            args.push(.Int(id))
+        }
+    }
+    push_in(mut sql, "i.set_id", filter.sets.len())
+    for s in filter.sets { args.push(.Int(s)) }
+    push_in(mut sql, "i.kind", filter.kinds.len())
+    for k in filter.kinds { args.push(.Text(k.ext())) }
+    push_in(mut sql, "i.style", filter.styles.len())
+    for s in filter.styles { args.push(.Text(s.as_str())) }
+    for tag in filter.tags {
+        sql.push("AND i.id IN (SELECT icon_id FROM icon_tags WHERE tag_id = ?) ")
+        args.push(.Int(tag))
+    }
+    if filter.size.bounds() is .Some((lo, hi)) {
+        sql.push("AND MAX(i.width, i.height) BETWEEN ? AND ? ")
+        args.push(.Real(lo))
+        args.push(.Real(hi))
+    }
+    let searching = terms is .Terms(_)
+    if scope == .Recent {
+        sql.push("ORDER BY i.used_at DESC LIMIT $RECENT_LIMIT")
+    } else if searching {
+        sql.push("ORDER BY f.rank, i.name COLLATE NOCASE, i.id")
+    } else if scope == .Trash {
+        sql.push("ORDER BY i.deleted_at DESC, i.id")
+    } else {
+        sql.push("ORDER BY i.name COLLATE NOCASE, i.id")
+    }
+    .Some(Search { sql, args })
+}
+
+/// The FTS5 query for search text: every word must match a name, tag or synonym by prefix;
+/// a word that matches nothing also tries close spellings from the library.
+fn Library.match_expr(mut lib: Library, text: str) -> Match needs { Sqlite } fails { Error } {
+    if text.trim().is_empty() { return .Any }
+    let parts: Vec<str> = []
+    for word in words(text) {
+        let expr = "${quote(word)}*"
+        let hit = lib.db.one("SELECT 1 FROM icons_fts WHERE icons_fts MATCH ?1 LIMIT 1", [.Text(expr.clone())]) { r => r.int(0) }?
+        if hit is .None {
+            if lib.vocab is .None { lib.vocab = .Some(load_vocab(mut lib.db)?) }
+            if lib.vocab is .Some(v) {
+                for w in near(v, word) { expr.push(" OR ${quote(w)}") }
+            }
+        }
+        parts.push("($expr)")
+    }
+    if parts.is_empty() { return .Nothing }
+    .Terms(std.text.join(parts, " AND "))
+}
+
+fn quote(word: str) -> str { "\"${word.replace("\"", "\"\"")}\"" }
+
+fn push_in(mut sql: str, column: str, n: u64) {
+    if n == 0 { return }
+    sql.push("AND $column IN (?")
+    for _ in 1..n { sql.push(",?") }
+    sql.push(") ")
+}

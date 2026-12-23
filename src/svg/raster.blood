@@ -1,0 +1,66 @@
+/// Rasterizing icons and reading and writing PNGs.
+namespace viyal.svg
+
+/// Straight-alpha RGBA8 pixels.
+@derive(Eq)
+pub struct Raster {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+fn image_error(e: image.Error) -> SvgError {
+    match e {
+        .Malformed => .Raster("the image is damaged")
+        .Unsupported => .Raster("the image format isn't supported")
+        .PixelLimit { w, h } => .Raster("$w x $h pixels is too large")
+    }
+}
+
+/// Draws an SVG so its longer side is `max_side` pixels.
+pub fn rasterize(bytes: [u8], max_side: u32) -> Raster fails { SvgError } {
+    let s = draw_svg(text_of(bytes)?, max_side)?
+    Raster { width: s.width.to_u32(), height: s.height.to_u32(), rgba: move s.pixels }
+}
+
+/// Decodes a PNG and fits it inside `max_side` by `max_side`, never upscaling.
+pub fn rasterize_png(png: [u8], max_side: u32) -> Raster fails { SvgError } {
+    let img = match (try image.decode(png, image.Caps.default())) {
+        .Ok(i) => i
+        .Err(e) => fail image_error(e)
+    }
+    let long = if img.w > img.h { img.w } else { img.h }
+    if long > max_side {
+        let w = scaled(img.w, max_side, long)
+        let h = scaled(img.h, max_side, long)
+        img = match (try image.resample(img, w, h, .Lanczos)) {
+            .Ok(i) => i
+            .Err(e) => fail image_error(e)
+        }
+    }
+    Raster { width: img.w, height: img.h, rgba: move img.pixels }
+}
+
+fn scaled(side: u32, max_side: u32, long: u32) -> u32 {
+    let n = (side.to_u64() * max_side.to_u64() + long.to_u64() / 2) / long.to_u64()
+    if n == 0 { 1 } else { n.to_u32() }
+}
+
+/// Pixel size of a PNG without decoding it.
+pub fn png_size(png: [u8]) -> Option<(u32, u32)> {
+    let h = image.probe(png, image.Caps.default())?
+    .Some((h.w, h.h))
+}
+
+/// A `side`-pixel PNG thumbnail of an SVG or PNG icon.
+pub fn thumbnail_png(bytes: [u8], is_svg: bool, side: u32) -> Vec<u8> fails { SvgError } {
+    encode_png(if is_svg { rasterize(bytes, side)? } else { rasterize_png(bytes, side)? })?
+}
+
+/// Encodes a raster as PNG.
+pub fn encode_png(move r: Raster) -> Vec<u8> fails { SvgError } {
+    match (try image.png_encode(image.Image { w: r.width, h: r.height, pixels: move r.rgba })) {
+        .Ok(png) => png
+        .Err(e) => fail image_error(e)
+    }
+}

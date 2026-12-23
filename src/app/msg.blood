@@ -1,0 +1,153 @@
+/// What can happen in the window.
+namespace viyal.app
+
+/// Things the menu bar, its shortcuts and the buttons do.
+@derive(Copy, Eq)
+pub enum Command {
+    CheckUpdates
+    Import
+    BrowseIconify
+    Export
+    NewGroup
+    NewSet
+    Undo
+    Redo
+    CopySvg
+    CopyJsx
+    Paste
+    SelectAll
+    TrashSelected
+    Find
+    ZoomIn
+    ZoomOut
+    ToggleSidebar
+    ToggleInspector
+    InstallUpdate
+}
+
+/// The command a menu item stands for.
+pub fn Command.parse(name: str) -> Option<Command> {
+    match name {
+        "check-updates" => .Some(.CheckUpdates)
+        "import" => .Some(.Import)
+        "iconify" => .Some(.BrowseIconify)
+        "export" => .Some(.Export)
+        "new-group" => .Some(.NewGroup)
+        "new-set" => .Some(.NewSet)
+        "copy-svg" => .Some(.CopySvg)
+        "copy-jsx" => .Some(.CopyJsx)
+        "trash" => .Some(.TrashSelected)
+        "find" => .Some(.Find)
+        "zoom-in" => .Some(.ZoomIn)
+        "zoom-out" => .Some(.ZoomOut)
+        "toggle-sidebar" => .Some(.ToggleSidebar)
+        "toggle-inspector" => .Some(.ToggleInspector)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Pane { Sidebar, Inspector }
+
+/// Checkboxes in the filter popover.
+@derive(Copy, Eq)
+pub enum Check {
+    Kind(viyal.core.Kind)
+    Style(viyal.svg.Style)
+    Tag(i64)
+}
+
+@derive(Copy, Eq)
+pub enum Step { Left, Right, Up, Down, Home, End }
+
+pub enum Msg {
+    /// A text field's edit.
+    Edit(Field, ui.FieldChange)
+    EditNote(u64, ui.FieldChange)
+    Focused(Field)
+    Blurred(Field)
+    NoteFocused(u64)
+    /// Return, Escape, or an arrow out of a field.
+    Commit(Field)
+    CancelField(Field)
+    SearchDown
+    NoteBreak
+    NoteJoin
+    NoteMove(bool)
+
+    Do(Command)
+    Go(viyal.core.Scope)
+    Fold(Section)
+    StartRename(Target)
+    /// Ask for a context menu.
+    Menu(Target)
+    /// A context menu's pick, by its item's name.
+    Picked(Target, str)
+    GroupGrab(i64, u64)
+    GroupPull(i64)
+    GroupDrop
+
+    // Grid.
+    Press { at: Option<u64>, cmd: bool, shift: bool, x: f32, y: f32 }
+    DoublePress(u64)
+    MenuAt(Option<u64>)
+    Pull(f32, f32)
+    Release
+    Hover(Option<u64>)
+    Scroll(f32)
+    ScrollTo(f32)
+    Step(Step, bool)
+    Escape
+    Look
+    SetZoom(f32)
+
+    ToggleFilters
+    Toggle(Check)
+    SetSize(viyal.core.SizeRange)
+    ClearFilters
+    AskSmart
+    SaveSmart
+
+    SetPreview(PreviewBg)
+    ToggleSource
+    RemoveTag(str)
+
+    ExportSvg
+    ExportPng
+    ExportScale(u64)
+    RunExport
+    CloseModal
+    /// A click inside a dialog or popover, which mustn't close it.
+    Nothing
+    AskEmptyTrash
+    EmptyTrash
+    Install(str, str)
+
+    DropNote(u64)
+    UndoNote(u64)
+
+    PaneGrab(Pane, f32)
+    MoveWindow
+    ZoomWindow
+    Resized(f32, f32)
+    Close
+    /// Something is waiting in the outside's mailbox.
+    Wake
+
+    // From the outside.
+    Got(Reply)
+    Dark(bool)
+    Boot
+    /// Time for the quiet check for updates.
+    CheckQuietly
+    /// Try again to give `State.want_focus` the keyboard.
+    Refocus
+    DragHover(Option<Target>)
+    DragOver
+    DragLeave
+    Dropped(Vec<str>)
+    DragEnded(bool)
+    Pasted(str)
+    Chosen(Vec<str>)
+    ExportInto(str)
+}

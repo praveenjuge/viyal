@@ -1,0 +1,223 @@
+/// Viyal's icon library: a content-addressed folder of files plus a SQLite index.
+///
+/// ```text
+/// Library.viyal/
+///   index.sqlite
+///   originals/ab/abcdef….svg   byte-for-byte what was imported
+///   optimized/ab/abcdef….svg   sanitized + optimized, used for copy, drag and export
+///   thumbs/ab/abcdef….png      128 px thumbnails for the grid
+/// ```
+///
+/// The app keeps the `Library` on one background thread and sends it requests.
+namespace viyal.core
+
+pub enum Error {
+    Db(str)
+    Io(str)
+    Svg(viyal.svg.SvgError)
+    Unsupported(str)
+    NotFound
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Db(m) => "library index: $m"
+        .Io(m) => m.clone()
+        .Svg(s) => s.message()
+        .Unsupported(m) => m.clone()
+        .NotFound => "not found"
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push(e.message()) }
+}
+
+/// Turns a file error into this library's.
+fn io<T>(move r: std.Result<T, std.sys.IoError>) -> T fails { Error } {
+    match move r {
+        .Ok(v) => v
+        .Err(e) => fail .Io("$e")
+    }
+}
+
+@derive(Eq, Copy)
+pub enum Kind { Svg, Png }
+
+pub fn Kind.ext(k: Kind) -> str {
+    match k {
+        .Svg => "svg"
+        .Png => "png"
+    }
+}
+
+pub fn Kind.parse(s: str) -> Option<Kind> {
+    match s {
+        "svg" => .Some(.Svg)
+        "png" => .Some(.Png)
+        _ => .None
+    }
+}
+
+/// One icon as the index stores it.
+pub struct Icon {
+    pub id: i64
+    pub hash: str
+    pub set_id: Option<i64>
+    pub name: str
+    pub kind: Kind
+    pub width: f64
+    pub height: f64
+    pub view_box: Option<str>
+    pub style: Option<viyal.svg.Style>
+    pub color_count: i64
+    pub bytes: i64
+    pub notes: str
+    pub created_at: i64
+    pub used_at: Option<i64>
+    pub deleted_at: Option<i64>
+}
+
+const ICON_SQL: str = "SELECT id, hash, set_id, name, kind, width, height, view_box, style, color_count, bytes, notes, created_at, used_at, deleted_at FROM icons WHERE id = ?1"
+
+fn icon_of(r: Row) -> Icon {
+    Icon {
+        id: r.int(0), hash: r.text(1), set_id: r.opt_int(2), name: r.text(3), kind: Kind.parse(r.text(4)) ?? .Svg
+        width: r.real(5), height: r.real(6), view_box: r.opt_text(7), style: viyal.svg.Style.parse(r.text(8))
+        color_count: r.int(9), bytes: r.int(10), notes: r.text(11), created_at: r.int(12), used_at: r.opt_int(13), deleted_at: r.opt_int(14)
+    }
+}
+
+/// What a grid tile needs: enough to draw the thumbnail and label without another query.
+@derive(Eq)
+pub struct Tile {
+    pub id: i64
+    pub name: str
+    pub hash: str
+    pub kind: Kind
+    /// One colour (or `currentColor`) only, so the grid can tint it to the theme.
+    pub mono: bool
+}
+
+@derive(Eq)
+pub struct IconSet {
+    pub id: i64
+    pub name: str
+    pub source: str
+    pub prefix: Option<str>
+    pub version: Option<str>
+    pub count: i64
+}
+
+@derive(Eq)
+pub struct Group {
+    pub id: i64
+    pub parent: Option<i64>
+    pub name: str
+    pub sort: i64
+    pub count: i64
+}
+
+@derive(Eq)
+pub struct Tag {
+    pub id: i64
+    pub name: str
+    pub count: i64
+}
+
+@derive(Eq)
+pub struct Smart {
+    pub id: i64
+    pub name: str
+    pub filter: Filter
+}
+
+/// Counts for the sidebar's fixed rows.
+@derive(Eq, Copy)
+pub struct Totals {
+    pub all: i64 = 0
+    pub recent: i64 = 0
+    pub trash: i64 = 0
+}
+
+pub struct Library {
+    root: str
+    db: Db
+    /// The library's words, for typo search; dropped when names change.
+    vocab: Option<Vec<str>> = .None
+}
+
+/// `~/Library/Application Support/Viyal/Library.viyal`.
+pub fn default_root() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Viyal/Library.viyal"
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Opens or creates the library folder at `root`.
+pub fn open(root: str) -> Library needs { Sqlite, std.sys.Fs } fails { Error } {
+    for dir in ["originals", "optimized", "thumbs"] { io(try std.sys.Fs.make_dir_all("$root/$dir"))? }
+    let db = open_db("$root/index.sqlite")?
+    errdefer db.close()
+    db.script("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000;")?
+    migrate(mut db)?
+    Library { root: root.clone(), db: move db }
+}
+
+pub fn Library.close(mut lib: Library) needs { Sqlite } { lib.db.close() }
+
+pub fn Library.root(lib: Library) -> str { lib.root.clone() }
+
+pub fn Library.icon(mut lib: Library, id: i64) -> Icon needs { Sqlite } fails { Error } {
+    match lib.db.one(ICON_SQL, [.Int(id)], icon_of)? {
+        .Some(i) => i.clone()
+        .None => fail .NotFound
+    }
+}
+
+/// Loads several icons at once, in the order of `ids` (missing ids are skipped).
+pub fn Library.icons(mut lib: Library, ids: [i64]) -> Vec<Icon> needs { Sqlite } fails { Error } {
+    let out: Vec<Icon> = []
+    for id in ids { out.append_move(lib.db.all(ICON_SQL, [.Int(id)], icon_of)?) }
+    out
+}
+
+pub fn Library.icon_tags(mut lib: Library, id: i64) -> Vec<str> needs { Sqlite } fails { Error } {
+    lib.db.all(
+        "SELECT t.name FROM icon_tags it JOIN tags t ON t.id = it.tag_id WHERE it.icon_id = ?1 ORDER BY t.name COLLATE NOCASE",
+        [.Int(id)],
+    ) { r => r.text(0) }?
+}
+
+pub fn Library.icon_groups(mut lib: Library, id: i64) -> Vec<i64> needs { Sqlite } fails { Error } {
+    lib.db.all("SELECT group_id FROM group_icons WHERE icon_id = ?1", [.Int(id)]) { r => r.int(0) }?
+}
+
+pub fn Library.original_path(lib: Library, icon: Icon) -> str { original_file(lib.root, icon.hash, icon.kind) }
+
+/// The file used for drag, copy and export: the optimized SVG, or the PNG itself.
+pub fn Library.export_path(lib: Library, icon: Icon) -> str { export_file(lib.root, icon.hash, icon.kind) }
+
+pub fn Library.thumb_path(lib: Library, icon: Icon) -> str { thumb_file(lib.root, icon.hash) }
+
+/// The optimized SVG text (`None` for PNG icons).
+pub fn Library.svg_text(lib: Library, icon: Icon) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if icon.kind != .Svg { return .None }
+    .Some(read_text(lib.export_path(icon))?)
+}
+
+/// Marks icons as used now, for the Recent list.
+pub fn Library.touch(mut lib: Library, ids: [i64]) needs { Sqlite, std.sys.Clock } fails { Error } {
+    let now = now_ms()
+    for id in ids { let _ = lib.db.run("UPDATE icons SET used_at = ?1 WHERE id = ?2", [.Int(now), .Int(id)])? }
+}
+
+pub fn Library.totals(mut lib: Library) -> Totals needs { Sqlite } fails { Error } {
+    let sql: str = "SELECT COUNT(*) FILTER (WHERE deleted_at IS NULL), COUNT(*) FILTER (WHERE deleted_at IS NULL AND used_at IS NOT NULL), COUNT(*) FILTER (WHERE deleted_at IS NOT NULL) FROM icons"
+    lib.db.one(sql, []) { r => Totals { all: r.int(0), recent: std.num.min(r.int(1), RECENT_LIMIT), trash: r.int(2) } }? ?? Totals {}
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let raw = io(try std.sys.Fs.read(path))?
+    std.text.from_utf8_lossy(raw)
+}

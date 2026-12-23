@@ -1,0 +1,406 @@
+/// Everything the window shows. Handlers change it; the views only read it.
+namespace viyal.app
+
+pub const VERSION: str = "0.2.0"
+
+pub const ZOOM_MIN: f32 = 32.0
+pub const ZOOM_MAX: f32 = 160.0
+pub const ZOOM_DEFAULT: f32 = 56.0
+const UNDO_LIMIT: u64 = 100
+const NOTE_LIMIT: u64 = 3
+const NOTE_NS: u64 = 5_000_000_000
+
+/// The inspector's copy of the single selected icon.
+pub struct Detail {
+    pub icon: viyal.core.Icon
+    pub set: Option<str>
+    pub tags: Vec<str>
+    pub groups: Vec<i64>
+    pub svg: Option<str>
+    pub original_bytes: i64
+}
+
+/// A note in the corner that goes away on its own.
+@derive(Eq)
+pub struct Note {
+    pub id: u64
+    pub title: str
+    pub body: Option<str>
+    pub until: u64
+    /// Offers Undo for the last change.
+    pub undo: bool
+}
+
+/// A sidebar row or the grid: what menus, renames and drops act on.
+@derive(Copy, Eq)
+pub enum Target {
+    Grid
+    All
+    Set(i64)
+    Group(i64)
+    Tag(i64)
+    Smart(i64)
+    Trash
+}
+
+/// The sidebar's foldable sections.
+@derive(Copy, Eq)
+pub enum Section { Sets, Groups, Tags, Smart }
+
+@derive(Copy, Eq)
+pub enum PreviewBg { Light, Dark, Checker }
+
+@derive(Copy, Eq)
+pub enum Modal { Export, Iconify, NewSmart, EmptyTrash, QuickLook }
+
+/// Every text field in the window.
+@derive(Copy, Eq)
+pub enum Field { Search, Rename, Name, Tag, Note, ExportSize, ExportColor, ExportPattern, IconifySearch, SmartName }
+
+pub struct ExportForm {
+    pub svg: bool = true
+    pub png: bool = false
+    pub scales: [bool; 3] = [true, true, false]
+    pub size: ui.TextField = ui.TextField {}
+    pub color: ui.TextField = ui.TextField {}
+    pub pattern: ui.TextField = ui.TextField {}
+    pub busy: bool = false
+}
+
+pub fn ExportForm.new() -> ExportForm {
+    ExportForm { size: field_with("24"), pattern: field_with("{name}") }
+}
+
+@derive(Eq)
+pub enum IconifyPhase { Loading, Ready, Failed(str) }
+
+@derive(Eq)
+pub struct Installing {
+    pub prefix: str
+    pub progress: viyal.core.Progress
+}
+
+pub struct IconifyForm {
+    pub phase: IconifyPhase = .Loading
+    pub sets: Vec<viyal.iconify.Collection> = []
+    pub search: ui.TextField = ui.TextField {}
+    /// The set being installed, with progress.
+    pub installing: Option<Installing> = .None
+}
+
+/// Icons being dragged out of the grid, so a drop back on the sidebar files them.
+@derive(Eq)
+pub struct Dragging { pub ids: Vec<i64> }
+
+/// A group row being dragged to a new place among its siblings.
+@derive(Copy, Eq)
+pub struct GroupDrag {
+    pub id: i64
+    pub from: u64
+    pub to: u64
+}
+
+/// What the sidebar shows about updates.
+@derive(Eq)
+pub enum UpdateStatus { None, Ready(str), Installing }
+
+pub struct State {
+    pub root: str = ""
+    pub width: f32 = 1180.0
+    pub height: f32 = 760.0
+    pub dark: bool = true
+    pub now: u64 = 0
+
+    // Sidebar.
+    pub sets: Vec<viyal.core.IconSet> = []
+    pub groups: Vec<viyal.core.Group> = []
+    pub tags: Vec<viyal.core.Tag> = []
+    pub smart: Vec<viyal.core.Smart> = []
+    pub totals: viyal.core.Totals = viyal.core.Totals {}
+    pub collapsed: Vec<Section> = []
+    pub group_drag: Option<GroupDrag> = .None
+    pub renaming: Option<Target> = .None
+    pub rename_edit: ui.TextField = ui.TextField {}
+    pub sidebar_open: bool = true
+    pub sidebar_w: f32 = 220.0
+
+    // Grid.
+    pub scope: viyal.core.Scope = .All
+    pub search: ui.TextField = ui.TextField {}
+    pub filter: viyal.core.Filter = viyal.core.Filter {}
+    pub filter_open: bool = false
+    pub tiles: Vec<viyal.core.Tile> = []
+    pub index_of: std.Map<i64, u64> = std.Map.new<i64, u64>()
+    pub query_gen: u64 = 0
+    pub loaded: bool = false
+    pub zoom: f32 = ZOOM_DEFAULT
+    pub scroll: f32 = 0.0
+    pub selected: std.Set<i64> = std.Set.new<i64>()
+    pub cursor: Option<u64> = .None
+    pub anchor: Option<u64> = .None
+    pub hover: Option<u64> = .None
+    pub drop_target: Option<Target> = .None
+    /// The tile the mouse went down on, until it comes up or turns into a drag.
+    pub pressed: Option<u64> = .None
+    /// That tile was one of several picked, which stay picked until the mouse comes up.
+    pub held: bool = false
+    pub press_x: f32 = 0.0
+    pub press_y: f32 = 0.0
+    pub dragging: Option<Dragging> = .None
+    /// Files from outside, or the app's own drag, are over the window.
+    pub drag_over: bool = false
+    pub dropped: Vec<str> = []
+
+    // Inspector.
+    pub inspector_open: bool = true
+    pub inspector_w: f32 = 280.0
+    pub detail: Option<Detail> = .None
+    pub name_edit: ui.TextField = ui.TextField {}
+    /// The notes being edited, one field a line.
+    pub note_lines: Vec<ui.TextField> = []
+    pub note_line: u64 = 0
+    pub tag_edit: ui.TextField = ui.TextField {}
+    pub preview_bg: PreviewBg = .Light
+    pub show_source: bool = false
+
+    // Everything else.
+    pub undo: Vec<viyal.core.Change> = []
+    pub redo: Vec<viyal.core.Change> = []
+    pub notes: Vec<Note> = []
+    pub note_seq: u64 = 0
+    pub modal: Option<Modal> = .None
+    pub export: ExportForm = ExportForm {}
+    pub iconify: IconifyForm = IconifyForm {}
+    pub smart_name: ui.TextField = ui.TextField {}
+    pub importing: Option<viyal.core.Progress> = .None
+    pub error: Option<str> = .None
+    pub update: UpdateStatus = .None
+    /// A "Check for Updates" is waiting on its answer, which then shows as a note.
+    pub update_check_pending: bool = false
+    /// The field with the keyboard. While there is one, the grid's shortcuts are off.
+    pub focus: Option<Field> = .None
+    /// A field that should get the keyboard once it's on screen.
+    pub want_focus: Option<Field> = .None
+
+    // What handlers ask the outside for; the main loop (or a test) takes these.
+    pub jobs: Vec<Job> = []
+    pub effects: Vec<Effect> = []
+    /// Uploaded pictures by key.
+    pub images: std.Map<str, ui.ImageId> = std.Map.new<str, ui.ImageId>()
+}
+
+/// Things only the window can do, done between turns.
+@derive(Eq)
+pub enum Effect {
+    Copy(str)
+    /// Read the clipboard and import what's there.
+    Paste
+    ChooseFiles
+    ChooseFolder
+    /// Show a context menu at the mouse.
+    Popup(Target)
+    /// Drag these icons out as files.
+    DragOut(Vec<i64>)
+    MoveWindow
+    ZoomWindow
+    Focus(Field)
+    Blur
+    Quit
+}
+
+pub fn field_with(text: str) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(text)
+    f
+}
+
+pub fn State.new(root: str) -> State {
+    State { root: root.clone() }
+}
+
+pub fn State.set_tiles(mut s: State, move tiles: Vec<viyal.core.Tile>) {
+    let index = std.Map.new<i64, u64>()
+    let i: u64 = 0
+    for t in tiles {
+        let _ = index.put(t.id, i)
+        i += 1
+    }
+    let kept = std.Set.new<i64>()
+    for id in s.selected.items() { if index.contains(id) { let _ = kept.insert(id) } }
+    let count = tiles.len()
+    s.selected = move kept
+    s.index_of = move index
+    s.tiles = move tiles
+    if s.cursor is .Some(c) && c >= count { s.cursor = .None }
+    if s.anchor is .Some(c) && c >= count { s.anchor = .None }
+    s.hover = .None
+    s.pressed = .None
+    s.loaded = true
+    s.clamp_scroll()
+}
+
+/// Selected ids in grid order.
+pub fn State.selection(s: State) -> Vec<i64> {
+    let at: Vec<u64> = []
+    for id in s.selected.items() { at.push(s.index_of.get_cloned(id) ?? 0) }
+    at.sort()
+    let ids: Vec<i64> = []
+    for i in at { if i < s.tiles.len() { ids.push(s.tiles[i].id) } }
+    ids
+}
+
+/// The selected icon, when there's exactly one.
+pub fn State.single(s: State) -> Option<i64> {
+    if s.selected.len() != 1 { return .None }
+    let ids = s.selection()
+    if ids.is_empty() { .None } else { .Some(ids[0]) }
+}
+
+pub fn State.tile_of(s: State, id: i64) -> Option<viyal.core.Tile> {
+    let i = s.index_of.get_cloned(id)?
+    .Some(s.tiles[i].clone())
+}
+
+pub fn State.note(mut s: State, title: str, body: Option<str>, undo: bool) {
+    s.note_seq += 1
+    let kept: Vec<Note> = []
+    for n in s.notes { if !(n.undo && undo) { kept.push(n.clone()) } }
+    kept.push(Note { id: s.note_seq, title: title.clone(), body: body.clone(), until: s.now + NOTE_NS, undo })
+    let from = if kept.len() > NOTE_LIMIT { kept.len() - NOTE_LIMIT } else { 0u64 }
+    s.notes = kept[from..].to_vec()
+}
+
+pub fn State.drop_note(mut s: State, id: u64) {
+    let kept: Vec<Note> = []
+    for n in s.notes { if n.id != id { kept.push(n.clone()) } }
+    s.notes = move kept
+}
+
+/// Lets go of notes whose time is up, and says when the next one is due.
+pub fn State.expire_notes(mut s: State) -> Option<u64> {
+    let kept: Vec<Note> = []
+    let next: Option<u64> = .None
+    for n in s.notes {
+        if n.until > s.now {
+            next = .Some(std.num.min(next ?? n.until, n.until))
+            kept.push(n.clone())
+        }
+    }
+    if kept.len() != s.notes.len() { s.notes = move kept }
+    next
+}
+
+pub fn State.remember(mut s: State, move inverse: viyal.core.Change) {
+    if inverse.is_noop() { return }
+    s.undo.push(move inverse)
+    s.redo = []
+    if s.undo.len() > UNDO_LIMIT { s.undo = s.undo[1..].to_vec() }
+}
+
+pub fn State.group_name(s: State, id: i64) -> Option<str> {
+    for g in s.groups { if g.id == id { return .Some(g.name.clone()) } }
+    .None
+}
+
+pub fn State.scope_title(s: State) -> str {
+    match s.scope {
+        .All => "All Icons"
+        .Recent => "Recent"
+        .Trash => "Trash"
+        .Set(id) => s.name_of(.Set(id)) ?? "Set"
+        .Group(id) => s.name_of(.Group(id)) ?? "Group"
+        .Tag(id) => s.name_of(.Tag(id)) ?? "Tag"
+        .Smart(id) => s.name_of(.Smart(id)) ?? "Collection"
+    }
+}
+
+/// The name of a set, group, tag or collection.
+pub fn State.name_of(s: State, t: Target) -> Option<str> {
+    match t {
+        .Set(id) => { for x in s.sets { if x.id == id { return .Some(x.name.clone()) } } }
+        .Group(id) => return s.group_name(id)
+        .Tag(id) => { for x in s.tags { if x.id == id { return .Some(x.name.clone()) } } }
+        .Smart(id) => { for x in s.smart { if x.id == id { return .Some(x.name.clone()) } } }
+        _ => ()
+    }
+    .None
+}
+
+/// The filter the grid runs: the toolbar's filters plus the search text.
+pub fn State.current_filter(s: State) -> viyal.core.Filter {
+    let f = s.filter.clone()
+    f.text = s.search.value.clone()
+    f
+}
+
+/// True while a text field has the keyboard and is still on screen.
+pub fn State.typing(s: State) -> bool {
+    let .Some(f) = s.focus else { return false }
+    match f {
+        .Search => s.modal is .None
+        .Rename => s.renaming is .Some(_)
+        .Name | .Note => s.modal is .None && s.inspector_open && s.selected.len() == 1 && s.detail is .Some(_)
+        .Tag => s.modal is .None && s.inspector_open && s.selected.len() > 0
+        .ExportSize => s.modal is .Some(.Export) && s.export.png
+        .ExportColor | .ExportPattern => s.modal is .Some(.Export)
+        .IconifySearch => s.modal is .Some(.Iconify)
+        .SmartName => s.modal is .Some(.NewSmart)
+    }
+}
+
+pub fn State.folded(s: State, x: Section) -> bool { s.collapsed.contains(x) }
+
+pub fn State.unfold(mut s: State, x: Section) {
+    let kept: Vec<Section> = []
+    for c in s.collapsed { if c != x { kept.push(c) } }
+    s.collapsed = move kept
+}
+
+/// The notes text as it stands in the editor.
+pub fn State.notes_text(s: State) -> str {
+    let out: str = ""
+    let first = true
+    for l in s.note_lines {
+        if !first { out.push("\n") }
+        first = false
+        out.push(l.value)
+    }
+    out
+}
+
+pub fn State.load_notes(mut s: State, text: str) {
+    let lines: Vec<ui.TextField> = []
+    for l in text.split("\n") { lines.push(field_with(l)) }
+    if lines.is_empty() { lines.push(ui.TextField {}) }
+    s.note_lines = move lines
+    s.note_line = 0
+}
+
+/// One row of the group tree.
+@derive(Copy, Eq)
+pub struct GroupRow {
+    pub id: i64
+    pub depth: u64
+}
+
+/// Groups in tree order, each after its parent.
+pub fn State.group_rows(s: State) -> Vec<GroupRow> {
+    let out: Vec<GroupRow> = []
+    walk_groups(s, .None, 0, mut out)
+    out
+}
+
+/// A parent's groups in their own order.
+pub fn State.siblings(s: State, parent: Option<i64>) -> Vec<viyal.core.Group> {
+    let kids: Vec<viyal.core.Group> = []
+    for g in s.groups { if g.parent == parent { kids.push(g.clone()) } }
+    kids.sort_by { a, b => if a.sort == b.sort { std.Ord.cmp(a.id, b.id) } else { std.Ord.cmp(a.sort, b.sort) } }
+    kids
+}
+
+fn walk_groups(s: State, parent: Option<i64>, depth: u64, mut out: Vec<GroupRow>) {
+    for g in s.siblings(parent) {
+        out.push(GroupRow { id: g.id, depth })
+        if depth < 8 { walk_groups(s, .Some(g.id), depth + 1, mut out) }
+    }
+}

@@ -1,0 +1,42 @@
+/// Where files live in the library folder. Everything is named by content hash, so the same
+/// icon is stored once however many sets it's in.
+namespace viyal.core
+
+/// Pixel side of grid thumbnails.
+pub const THUMB_PX: u32 = 128
+
+fn shard(hash: str) -> str { hash[..std.num.min(2u64, hash.len())].clone() }
+
+fn original_file(root: str, hash: str, kind: Kind) -> str { "$root/originals/${shard(hash)}/$hash.${kind.ext()}" }
+
+fn optimized_file(root: str, hash: str) -> str { "$root/optimized/${shard(hash)}/$hash.svg" }
+
+/// The thumbnail for content `hash` in the library at `root`, without a query.
+pub fn thumb_file(root: str, hash: str) -> str { "$root/thumbs/${shard(hash)}/$hash.png" }
+
+/// The file used for drag, copy and export, without a query: the optimized SVG, or the PNG.
+pub fn export_file(root: str, hash: str, kind: Kind) -> str {
+    match kind {
+        .Svg => optimized_file(root, hash)
+        .Png => original_file(root, hash, kind)
+    }
+}
+
+/// Writes `bytes` to `path` through a temp file and rename, so a crash never leaves half a file.
+/// Skips the write when the file already exists (content-addressed files never change).
+fn write_once(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    if (try std.path.parent_in(.Posix, path)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir)? }
+    // Not `write_atomic`: waiting on the disk for every icon makes a big import take minutes.
+    let (pid, n) = std.sys.Fs.temp_seed(path)
+    let tmp = "$path.tmp$pid-$n"
+    std.sys.Fs.write(tmp, bytes.to_vec())?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+/// A system tool to run, keeping what it prints. (`std.sys.argv_command` drops its output.)
+pub fn tool(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd
+}

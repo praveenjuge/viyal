@@ -1,0 +1,76 @@
+namespace viyal.export
+
+const ARROW: str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>"#
+const BRAND: str = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" class="logo"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect width="24" height="24" fill="url(#g)" style="fill-opacity:0.5;stroke-width:1"/><use xlink:href="#g"/><text font-family="Inter" fill="#333">{A &amp; B}</text></svg>"##
+
+test "component names" {
+    assert component_name("arrow right") == "ArrowRight"
+    assert component_name("2fa lock") == "Icon2faLock"
+    assert component_name("--") == "Icon"
+    assert slug("Arrow Right / 24") == "arrow-right-24"
+}
+
+test "jsx uses camel case and spreads props" {
+    let jsx = to_jsx(ARROW, "arrow right")
+    assert jsx.starts_with("export function ArrowRight(props) {")
+    for want in ["strokeWidth=\"2\"", "strokeLinecap=\"round\"", "{...props}", "<path d=\"m12 5 7 7-7 7\" />"] { assert jsx.contains(want) }
+    assert !jsx.contains("stroke-width")
+    let brand = to_jsx(BRAND, "brand")
+    for want in [
+        "className=\"logo\"", "xlinkHref=\"#g\"", "stopColor=\"#f00\"", "style={{fillOpacity: \"0.5\", strokeWidth: \"1\"}}"
+        "fontFamily=\"Inter\"", "{\"{A & B}\"}"
+    ] { assert brand.contains(want) }
+}
+
+/// Type-checks the components with React's types. Passes with a note when `tools/jsx-check` has
+/// no `node_modules`; CI installs them.
+test "jsx compiles under tsc" {
+    provide { std.sys.Host } {
+        let tool: str = "tools/jsx-check"
+        if !std.sys.Fs.exists("$tool/node_modules/.bin/tsc")? {
+            std.sys.Stdio.eprintln("skipping: run `npm install` in tools/jsx-check to enable the tsc check")
+            return
+        }
+        std.sys.Fs.make_dir_all("$tool/out")?
+        std.sys.Fs.write_atomic("$tool/out/icons.tsx", "${to_jsx(ARROW, "arrow right")}${to_jsx(BRAND, "brand")}")?
+        let out = std.sys.Process.run_status(viyal.core.tool(["$tool/node_modules/.bin/tsc", "-p", tool]))?
+        assert out.stdout == ""
+        assert out.status == std.sys.Exit.Code(0)
+    }
+}
+
+test "export writes svg and png scales with colour" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let arrow: [u8] = ARROW
+        let icon = Icon { name: "arrow right", set: "Lucide", is_svg: true, bytes: arrow.to_vec() }
+        let photo = Icon { name: "photo", set: "Mine", is_svg: false, bytes: viyal.svg.thumbnail_png(ARROW, true, 96)? }
+        let opts = Options { png: true, size: 32, color: .Some("#ff0000"), pattern: "{set}-{name}" }
+        let files = export([icon.clone(), icon.clone(), photo], dir.path(), opts)?
+        for want in [
+            "lucide-arrow-right.svg", "lucide-arrow-right.png", "lucide-arrow-right@2x.png", "lucide-arrow-right@3x.png"
+            "lucide-arrow-right 2.svg", "mine-photo.png"
+        ] { assert files.contains("${dir.path()}/$want") }
+        assert std.sys.Fs.read_text("${dir.path()}/lucide-arrow-right.svg")?.contains("stroke=\"#ff0000\"")
+        let at3 = std.sys.Fs.read("${dir.path()}/lucide-arrow-right@3x.png")?
+        assert viyal.svg.png_size(at3) == Option.Some((96u32, 96u32))
+        // A red stroke really is red in the PNG.
+        let raster = viyal.svg.rasterize_png(at3, 96)?
+        let red: u64 = 0
+        for i in 0..raster.rgba.len() / 4 {
+            if raster.rgba[i * 4 + 3] > 200 {
+                assert raster.rgba[i * 4] > 200 && raster.rgba[i * 4 + 1] < 40 && raster.rgba[i * 4 + 2] < 40
+                red += 1
+            }
+        }
+        assert red > 100
+        // PNG sources never upscale past their own size.
+        assert viyal.svg.png_size(std.sys.Fs.read("${dir.path()}/mine-photo@3x.png")?) == Option.Some((96u32, 96u32))
+    }
+}
+
+test "slugs" {
+    assert slug("Arrow  right!") == "arrow-right"
+    assert slug("--") == "icon"
+}

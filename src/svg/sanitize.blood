@@ -1,0 +1,94 @@
+/// Strips anything in an SVG that can run code or reach outside the file.
+namespace viyal.svg
+
+/// Elements dropped with everything inside them.
+const BLOCKED: [str; 10] = [
+    "script", "foreignobject", "iframe", "object", "embed", "audio", "video", "canvas", "handler", "listener",
+]
+
+/// Removes scripts, event handlers, external references and other active content in place.
+/// Fails when the root isn't `<svg>`.
+pub fn sanitize_tree(mut root: Element) fails { SvgError } {
+    if root.local() != "svg" { fail .NotSvg }
+    scrub(mut root)
+}
+
+fn scrub(mut el: Element) {
+    el.attrs.retain { a => keep_attr(a.key, a.value) }
+    let is_style = el.local() == "style"
+    el.children.retain { c => c.is_text() || !is_blocked(c) }
+    for c in mut el.children {
+        if !c.is_text() {
+            scrub(mut c)
+        } else if is_style {
+            c.text = clean_css(c.text)
+        }
+    }
+}
+
+fn is_blocked(el: Element) -> bool {
+    let name = el.local().ascii_lower_str()
+    for b in BLOCKED {
+        if b == name { return true }
+    }
+    animates_unsafe(el)
+}
+
+/// `<set>` and `<animate>` can rewrite `href` or event attributes after load.
+fn animates_unsafe(el: Element) -> bool {
+    let name = el.local()
+    if !(name == "set" || name == "animate" || name == "animateTransform" || name == "animateMotion") { return false }
+    let .Some(target) = el.attr("attributeName") else { return false }
+    let target = local_name(target).ascii_lower_str()
+    target == "href" || target.starts_with("on")
+}
+
+/// `s` in lower case without any whitespace.
+fn compact_lower(s: str) -> str { without_space(s.lower()) }
+
+fn without_space(s: str) -> str { std.text.join(s.split_whitespace(), "") }
+
+fn keep_attr(key: str, value: str) -> bool {
+    let local = local_name(key).ascii_lower_str()
+    if local.starts_with("on") { return false }
+    let compact = compact_lower(value)
+    if compact.contains("javascript:") || compact.contains("vbscript:") || compact.contains("data:text/html") { return false }
+    if local == "href" || local == "src" { return value.trim_start().starts_with("#") }
+    if local == "style" { return !css_is_unsafe(compact) }
+    if compact.contains("url(") { return only_local_urls(compact) }
+    true
+}
+
+fn css_is_unsafe(compact: str) -> bool {
+    compact.contains("expression(") || compact.contains("@import") || (compact.contains("url(") && !only_local_urls(compact))
+}
+
+/// True when every `url(...)` in `s` points inside the document (`url(#id)`).
+fn only_local_urls(s: str) -> bool {
+    let at: u64 = 0
+    while (try s.find_from("url(", at)) is .Ok(i) {
+        at = i + 4
+        while at < s.len() && (s.byte(at) == '\'' || s.byte(at) == '"') { at += 1 }
+        if at >= s.len() || s.byte(at) != '#' { return false }
+    }
+    true
+}
+
+/// Removes `@import` rules and non-local `url()` references from a `<style>` block.
+fn clean_css(css: str) -> str {
+    let out = std.text.with_capacity(css.len())
+    let from: u64 = 0
+    for i in 0..css.len() {
+        let c = css.byte(i)
+        if c == ';' || c == '}' || i + 1 == css.len() {
+            let decl = css[from..i + 1]
+            from = i + 1
+            if css_is_unsafe(compact_lower(decl)) {
+                if c == '}' { out.push("}") }
+            } else {
+                out.push(decl)
+            }
+        }
+    }
+    out
+}

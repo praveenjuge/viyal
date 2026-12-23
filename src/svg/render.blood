@@ -1,0 +1,815 @@
+/// Draws a parsed SVG on the CPU: shapes, strokes with dashes, gradients, patterns, clips, masks,
+/// `<use>`, `<symbol>` and group opacity. Text, filters, markers and embedded images draw nothing.
+namespace viyal.svg
+
+/// Elements visited per picture, counting each `<use>` again.
+const MAX_VISITS: u64 = 200_000
+/// Pixels of offscreen layers per picture.
+const MAX_LAYER_PIXELS: u64 = 1_000_000_000
+const MAX_DRAW_DEPTH: u64 = 64
+
+enum Paint2 {
+    None
+    Color(svg.Rgba8)
+    /// `url(#id)` with the colour to use when the id paints nothing.
+    Url(str, Option<svg.Rgba8>)
+}
+
+/// Inherited drawing state.
+struct Pen {
+    tf: svg.Transform
+    color: svg.Rgba8
+    fill: Paint2
+    stroke: Paint2
+    fill_opacity: f64 = 1.0
+    stroke_opacity: f64 = 1.0
+    width: f64 = 1.0
+    cap: svg.LineCap = .Butt
+    join: svg.LineJoin = .Miter
+    miter: f64 = 4.0
+    dash: Vec<f64> = []
+    dash_from: f64 = 0.0
+    rule: svg.FillRule = .NonZero
+    clip_rule: svg.FillRule = .NonZero
+    visible: bool = true
+}
+
+/// What a picture's elements can refer to, and the size percentages are taken of.
+struct Scene {
+    ids: Map<str, Element>
+    w: f64
+    h: f64
+}
+
+/// Reused buffers and the work budget.
+struct Desk {
+    raster: svg.RasterScratch
+    stroke: svg.StrokeScratch
+    visits: u64 = 0
+    layer_pixels: u64 = 0
+    /// Drawing a clip path: everything fills white with `clip-rule`.
+    clipping: bool = false
+}
+
+/// Draws `text` so its longer side is `max_side` pixels.
+fn draw_svg(text: str, max_side: u32) -> svg.Surface fails { SvgError } {
+    let root = parse(text)?
+    if root.local() != "svg" { fail .NotSvg }
+    apply_stylesheets(mut root)
+    let vb = parse_view_box(root.attr("viewBox") ?? "")
+    let doc_w = length(root.attr("width") ?? "100%", 0.0) ?? 0.0
+    let doc_h = length(root.attr("height") ?? "100%", 0.0) ?? 0.0
+    let box: [f64; 4] = match vb {
+        .Some(b) => [b[0].to_f64(), b[1].to_f64(), b[2].to_f64(), b[3].to_f64()]
+        .None => [0.0, 0.0, if doc_w > 0.0 { doc_w } else { 24.0 }, if doc_h > 0.0 { doc_h } else { 24.0 }]
+    }
+    // A missing side follows the viewBox's shape.
+    if !(doc_w > 0.0) && !(doc_h > 0.0) {
+        doc_w = box[2]
+        doc_h = box[3]
+    } else if !(doc_w > 0.0) { doc_w = doc_h * box[2] / box[3] }
+    else if !(doc_h > 0.0) { doc_h = doc_w * box[3] / box[2] }
+    let scale = max_side.to_f64() / std.f64.max(doc_w, doc_h)
+    let w = std.num.max(1, std.f64.round(doc_w * scale).to_u64())
+    let h = std.num.max(1, std.f64.round(doc_h * scale).to_u64())
+    let out = blank(w, h)?
+    let scene = Scene { ids: [], w: box[2], h: box[3] }
+    index_ids(root, mut scene.ids)
+    let desk = Desk { raster: svg.raster_scratch_new(w, h), stroke: svg.stroke_scratch_new() }
+    let pen = Pen {
+        tf: fit_box(box, 0.0, 0.0, w.to_f64(), h.to_f64(), root.attr("preserveAspectRatio") ?? "")
+        color: svg.rgba_black()
+        fill: .Color(svg.rgba_black())
+        stroke: .None
+    }
+    // The document's own transform works on the finished drawing, about its middle.
+    if root.attr("transform") is .Some(_) {
+        let k = w.to_f64() / doc_w
+        let to = svg.tf_mul(svg.tf_translate(w.to_f64() / 2.0, h.to_f64() / 2.0), svg.tf_scale(k, k))
+        let from = svg.tf_mul(svg.tf_scale(1.0 / k, 1.0 / k), svg.tf_translate(-w.to_f64() / 2.0, -h.to_f64() / 2.0))
+        pen.tf = svg.tf_mul(svg.tf_mul(svg.tf_mul(to, transform_of(root, "transform")), from), pen.tf)
+    }
+    let bare = root.clone()
+    bare.remove_attr("transform")
+    draw(bare, pen, scene, mut out, mut desk, 0)?
+    svg.canvas_into_surface(move out)
+}
+
+fn blank(w: u64, h: u64) -> svg.Canvas fails { SvgError } {
+    match (try svg.canvas_try_new(w, h)) {
+        .Ok(c) => c
+        .Err(e) => fail .Raster(svg.error_message(e))
+    }
+}
+
+/// Only elements something points at are worth keeping.
+fn index_ids(root: Element, mut ids: Map<str, Element>) {
+    let refs = Refs { ids: [] }
+    collect_refs(root, mut refs)
+    if !refs.ids.is_empty() { index_into(root, refs, mut ids) }
+}
+
+fn index_into(el: Element, refs: Refs, mut ids: Map<str, Element>) {
+    if el.attr("id") is .Some(id) {
+        if refs.ids.contains(id) && !ids.contains(id) { let _ = ids.put(id.clone(), el.clone()) }
+    }
+    for child in el.children { index_into(child, refs, mut ids) }
+}
+
+/// Maps a viewBox onto a rectangle, honouring `preserveAspectRatio`.
+fn fit_box(box: [f64; 4], x: f64, y: f64, w: f64, h: f64, par: str) -> svg.Transform {
+    let sx = w / box[2]
+    let sy = h / box[3]
+    if par.trim().starts_with("none") {
+        return svg.tf_mul(svg.tf_mul(svg.tf_translate(x, y), svg.tf_scale(sx, sy)), svg.tf_translate(-box[0], -box[1]))
+    }
+    let s = if par.contains("slice") { std.f64.max(sx, sy) } else { std.f64.min(sx, sy) }
+    let ax = if par.contains("xMin") { 0.0 } else if par.contains("xMax") { 1.0 } else { 0.5 }
+    let ay = if par.contains("YMin") { 0.0 } else if par.contains("YMax") { 1.0 } else { 0.5 }
+    let dx = x + (w - box[2] * s) * ax
+    let dy = y + (h - box[3] * s) * ay
+    svg.tf_mul(svg.tf_mul(svg.tf_translate(dx, dy), svg.tf_scale(s, s)), svg.tf_translate(-box[0], -box[1]))
+}
+
+/// A CSS length in user units; percentages are of `whole`.
+fn length(v: str, whole: f64) -> Option<f64> {
+    let s = v.trim()
+    let end = s.rskip_bytes(s.len()) { c => std.text.is_ascii_alpha(c) || c == '%' }
+    let n = parse_f64(s[..end].trim())?
+    let k: f64 = match s[end..].clone() {
+        "%" => whole / 100.0
+        "pt" => 4.0 / 3.0
+        "pc" => 16.0
+        "in" => 96.0
+        "cm" => 96.0 / 2.54
+        "mm" => 96.0 / 25.4
+        "em" => 16.0
+        "rem" => 16.0
+        "ex" => 8.0
+        _ => 1.0
+    }
+    .Some(n * k)
+}
+
+fn len_attr(el: Element, name: str, whole: f64, fallback: f64) -> f64 { length(prop(el, name) ?? "", whole) ?? fallback }
+
+/// A number or percentage in 0 to 1.
+fn ratio(v: str) -> Option<f64> { .Some(clamp01(length(v, 1.0)?)) }
+
+fn color_of(v: str) -> Option<svg.Rgba8> {
+    let s = v.trim()
+    if s.lower().starts_with("hsl") { return hsl_color(s) }
+    let raw: [u8] = s
+    svg.parse_color(raw, svg.Span { start: 0, end: raw.len() })
+}
+
+/// `hsl(210 50% 40% / 0.5)` and its comma form.
+fn hsl_color(s: str) -> Option<svg.Rgba8> {
+    let from = (try s.find("(")).ok()?
+    let to = (try s.find(")")).ok()?
+    if to < from { return .None }
+    let parts = s[from + 1..to].clone().replace(",", " ").replace("/", " ").split_whitespace()
+    if parts.len() < 3 { return .None }
+    let hue_text = if parts[0].ends_with("deg") { parts[0][..parts[0].len() - 3].clone() } else { parts[0].clone() }
+    let hue = parse_f64(hue_text)? / 60.0
+    hue -= std.f64.floor(hue / 6.0) * 6.0
+    let sat = ratio(parts[1])?
+    let light = ratio(parts[2])?
+    let alpha = if parts.len() > 3 { ratio(parts[3])? } else { 1.0 }
+    let c = (1.0 - std.f64.abs(2.0 * light - 1.0)) * sat
+    let x = c * (1.0 - std.f64.abs(hue - std.f64.floor(hue / 2.0) * 2.0 - 1.0))
+    let m = light - c / 2.0
+    let zero: f64 = 0.0
+    let (r, g, b) = if hue < 1.0 { (c, x, zero) } else if hue < 2.0 { (x, c, zero) } else if hue < 3.0 { (zero, c, x) }
+        else if hue < 4.0 { (zero, x, c) } else if hue < 5.0 { (x, zero, c) } else { (c, zero, x) }
+    .Some(svg.rgba(byte_of(r + m), byte_of(g + m), byte_of(b + m), byte_of(alpha)))
+}
+
+fn byte_of(v: f64) -> u8 { (clamp01(v) * 255.0 + 0.5).to_u8() }
+
+/// The id in `url(#id)`, if that is what `v` starts with.
+fn url_id(v: str) -> Option<str> {
+    if !v.trim_start().starts_with("url(") { return .None }
+    url_ids(v).get_cloned(0)
+}
+
+fn paint_of(v: str, was: Paint2, color: svg.Rgba8) -> Paint2 {
+    let low = v.trim().ascii_lower_str()
+    if low == "none" { return .None }
+    if low == "inherit" { return was.clone() }
+    if low == "currentcolor" { return .Color(color) }
+    if url_id(v) is .Some(id) {
+        let rest = match (try v.find(")")) {
+            .Ok(i) => v[i + 1..].trim()
+            .Err(_) => ""
+        }
+        let backup: Option<svg.Rgba8> = if std.text.eq_ignore_ascii_case(rest, "currentcolor") { .Some(color) } else { color_of(rest) }
+        return .Url(id.clone(), backup)
+    }
+    if color_of(v) is .Some(c) { return .Color(c) }
+    was.clone()
+}
+
+fn rule_of(v: str, was: svg.FillRule) -> svg.FillRule {
+    if v == "evenodd" { .EvenOdd } else if v == "nonzero" { .NonZero } else { was }
+}
+
+/// `pen` as `el` sees it, without its transform.
+fn dress(el: Element, was: Pen) -> Pen {
+    let p = was.clone()
+    if prop(el, "color") is .Some(v) { p.color = color_of(v) ?? p.color }
+    if prop(el, "fill") is .Some(v) { p.fill = paint_of(v, was.fill, p.color) }
+    if prop(el, "stroke") is .Some(v) { p.stroke = paint_of(v, was.stroke, p.color) }
+    if prop(el, "fill-opacity") is .Some(v) { p.fill_opacity = ratio(v) ?? p.fill_opacity }
+    if prop(el, "stroke-opacity") is .Some(v) { p.stroke_opacity = ratio(v) ?? p.stroke_opacity }
+    if prop(el, "stroke-width") is .Some(v) { p.width = length(v, 24.0) ?? p.width }
+    if prop(el, "stroke-miterlimit") is .Some(v) { p.miter = parse_f64(v) ?? p.miter }
+    if prop(el, "stroke-dashoffset") is .Some(v) { p.dash_from = length(v, 24.0) ?? 0.0 }
+    if prop(el, "stroke-dasharray") is .Some(v) { p.dash = dashes(v) }
+    if prop(el, "fill-rule") is .Some(v) { p.rule = rule_of(v, p.rule) }
+    if prop(el, "clip-rule") is .Some(v) { p.clip_rule = rule_of(v, p.clip_rule) }
+    if prop(el, "visibility") is .Some(v) { p.visible = v == "visible" }
+    match prop(el, "stroke-linecap") ?? "" {
+        "round" => p.cap = .Round
+        "square" => p.cap = .Square
+        "butt" => p.cap = .Butt
+        _ => ()
+    }
+    match prop(el, "stroke-linejoin") ?? "" {
+        "round" => p.join = .Round
+        "bevel" => p.join = .Bevel
+        "miter" => p.join = .Miter
+        _ => ()
+    }
+    p
+}
+
+/// An even-length dash pattern, or empty when the stroke is solid.
+fn dashes(v: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let total = 0.0
+    for part in v.replace(",", " ").split_whitespace() {
+        let n = length(part, 24.0) ?? -1.0
+        if n < 0.0 { return [] }
+        out.push(n)
+        total += n
+    }
+    if !(total > 0.0) { return [] }
+    if out.len() % 2 == 1 { out.append_cloned(out.clone()) }
+    out
+}
+
+fn transform_of(el: Element, name: str) -> svg.Transform {
+    let .Some(v) = el.attr(name) else { return svg.tf_identity() }
+    let raw: [u8] = v
+    svg.parse_transform(raw, svg.Span { start: 0, end: raw.len() })
+}
+
+/// The element `href` points at.
+fn target_of(el: Element, scene: Scene) -> Option<Element> {
+    let href = (el.attr("href") ?? el.attr("xlink:href") ?? "").trim()
+    if !href.starts_with("#") { return .None }
+    scene.ids.get_cloned(href[1..].clone())
+}
+
+fn is_undrawn(name: str) -> bool {
+    match name {
+        "defs" | "symbol" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "pattern" | "style" | "metadata"
+            | "title" | "desc" | "marker" | "filter" | "text" | "image" => true
+        _ => false
+    }
+}
+
+fn draw(el: Element, was: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    if el.is_text() || is_undrawn(el.local()) { return }
+    desk.visits += 1
+    if desk.visits > MAX_VISITS || depth > MAX_DRAW_DEPTH { fail .Raster("the picture is too complex") }
+    if (prop(el, "display") ?? "") == "none" { return }
+    let pen = dress(el, was)
+    pen.tf = svg.tf_mul(was.tf, transform_of(el, "transform"))
+    let opacity = if desk.clipping { 1.0 } else { ratio(prop(el, "opacity") ?? "1") ?? 1.0 }
+    let clip = find_url(el, "clip-path", scene)
+    let mask: Option<Element> = if desk.clipping { .None } else { find_url(el, "mask", scene) }
+    if opacity >= 1.0 && clip is .None && mask is .None {
+        draw_content(el, pen, scene, mut out, mut desk, depth)?
+        return
+    }
+    if opacity <= 0.0 { return }
+    let layer = new_layer(out, mut desk)?
+    draw_content(el, pen, scene, mut layer, mut desk, depth)?
+    if clip is .Some(c) { apply_clip(c, el, pen, scene, mut layer, mut desk, depth)? }
+    if mask is .Some(m) { apply_mask(m, el, pen, scene, mut layer, mut desk, depth)? }
+    svg.composite_layer(mut out, layer, opacity)
+}
+
+fn new_layer(like: svg.Canvas, mut desk: Desk) -> svg.Canvas fails { SvgError } {
+    desk.layer_pixels += like.width * like.height
+    if desk.layer_pixels > MAX_LAYER_PIXELS { fail .Raster("the picture is too complex") }
+    blank(like.width, like.height)?
+}
+
+fn find_url(el: Element, name: str, scene: Scene) -> Option<Element> {
+    let id = url_id(prop(el, name)?)?
+    scene.ids.get_cloned(id)
+}
+
+fn draw_content(el: Element, pen: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    match el.local() {
+        "use" => draw_use(el, pen, scene, mut out, mut desk, depth)?
+        "svg" => {
+            if depth == 0 {
+                draw_children(el, pen, scene, mut out, mut desk, depth)?
+            } else {
+                let w = len_attr(el, "width", scene.w, scene.w)
+                let h = len_attr(el, "height", scene.h, scene.h)
+                let at = svg.tf_translate(len_attr(el, "x", scene.w, 0.0), len_attr(el, "y", scene.h, 0.0))
+                draw_viewport(el, Pen { tf: svg.tf_mul(pen.tf, at), ..pen.clone() }, w, h, scene, mut out, mut desk, depth)?
+            }
+        }
+        "g" | "a" => draw_children(el, pen, scene, mut out, mut desk, depth)?
+        "switch" => {
+            for child in el.children {
+                if !child.is_text() {
+                    draw(child, pen, scene, mut out, mut desk, depth + 1)?
+                    return
+                }
+            }
+        }
+        _ => {
+            let path = svg.path_buf_new(32)
+            if pen.visible && shape_path(el, scene, mut path) { draw_shape(path, el.local() != "line", pen, scene, mut out, mut desk, depth)? }
+        }
+    }
+}
+
+fn draw_children(el: Element, pen: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    for child in el.children { draw(child, pen, scene, mut out, mut desk, depth + 1)? }
+}
+
+fn draw_use(el: Element, pen: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    let .Some(target) = target_of(el, scene) else { return }
+    let at = svg.tf_translate(len_attr(el, "x", scene.w, 0.0), len_attr(el, "y", scene.h, 0.0))
+    let moved = Pen { tf: svg.tf_mul(pen.tf, at), ..pen.clone() }
+    if target.local() == "symbol" {
+        let w = len_attr(el, "width", scene.w, len_attr(target, "width", scene.w, scene.w))
+        let h = len_attr(el, "height", scene.h, len_attr(target, "height", scene.h, scene.h))
+        draw_viewport(target, dress(target, moved), w, h, scene, mut out, mut desk, depth)?
+    } else {
+        draw(target, moved, scene, mut out, mut desk, depth + 1)?
+    }
+}
+
+/// Draws a nested `<svg>` or `<symbol>` into `w` by `h`, clipped to that box.
+fn draw_viewport(el: Element, pen: Pen, w: f64, h: f64, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    if !(w > 0.0) || !(h > 0.0) { return }
+    let inner = pen.clone()
+    if parse_view_box(el.attr("viewBox") ?? "") is .Some(b) {
+        let box: [f64; 4] = [b[0].to_f64(), b[1].to_f64(), b[2].to_f64(), b[3].to_f64()]
+        inner.tf = svg.tf_mul(pen.tf, fit_box(box, 0.0, 0.0, w, h, el.attr("preserveAspectRatio") ?? ""))
+    }
+    if (prop(el, "overflow") ?? "") == "visible" {
+        draw_children(el, inner, scene, mut out, mut desk, depth)?
+        return
+    }
+    let layer = new_layer(out, mut desk)?
+    draw_children(el, inner, scene, mut layer, mut desk, depth)?
+    let hole = new_layer(out, mut desk)?
+    let frame = svg.path_buf_new(8)
+    svg.build_rect_path(mut frame, 0.0, 0.0, w, h, 0.0, 0.0)
+    svg.raster_fill_solid(mut hole, frame, pen.tf, .NonZero, 0xFFFF_FFFF, mut desk.raster)
+    multiply(mut layer, hole, false)
+    svg.composite_layer(mut out, layer, 1.0)
+}
+
+/// Outlines a basic shape; false when `el` isn't one or draws nothing.
+fn shape_path(el: Element, scene: Scene, mut path: svg.PathBuf) -> bool {
+    let w = scene.w
+    let h = scene.h
+    match el.local() {
+        "path" => {
+            let raw: Vec<u8> = []
+            raw.push_str(prop(el, "d") ?? "")
+            svg.parse_path_d(raw, svg.Span { start: 0, end: raw.len() }, mut path)
+        }
+        "rect" => {
+            let rx = len_attr(el, "rx", w, -1.0)
+            let ry = len_attr(el, "ry", h, -1.0)
+            if rx < 0.0 { rx = std.f64.max(ry, 0.0) }
+            if ry < 0.0 { ry = rx }
+            let rw = len_attr(el, "width", w, 0.0)
+            let rh = len_attr(el, "height", h, 0.0)
+            if !(rw > 0.0) || !(rh > 0.0) { return false }
+            svg.build_rect_path(mut path, len_attr(el, "x", w, 0.0), len_attr(el, "y", h, 0.0), rw, rh, rx, ry)
+        }
+        "circle" => {
+            let r = len_attr(el, "r", std.f64.sqrt((w * w + h * h) / 2.0), 0.0)
+            svg.build_ellipse_path(mut path, len_attr(el, "cx", w, 0.0), len_attr(el, "cy", h, 0.0), r, r)
+        }
+        "ellipse" => {
+            let rx = len_attr(el, "rx", w, len_attr(el, "ry", h, 0.0))
+            let ry = len_attr(el, "ry", h, rx)
+            svg.build_ellipse_path(mut path, len_attr(el, "cx", w, 0.0), len_attr(el, "cy", h, 0.0), rx, ry)
+        }
+        "line" => {
+            path.move_to(len_attr(el, "x1", w, 0.0), len_attr(el, "y1", h, 0.0))
+            path.line_to(len_attr(el, "x2", w, 0.0), len_attr(el, "y2", h, 0.0))
+        }
+        "polyline" | "polygon" => {
+            let raw: Vec<u8> = []
+            raw.push_str(el.attr("points") ?? "")
+            svg.build_points_path(raw, svg.Span { start: 0, end: raw.len() }, el.local() == "polygon", mut path)
+        }
+        _ => ()
+    }
+    !path.is_empty()
+}
+
+fn draw_shape(path: svg.PathBuf, fills: bool, pen: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    if desk.clipping {
+        svg.raster_fill_solid(mut out, path, pen.tf, pen.clip_rule, 0xFFFF_FFFF, mut desk.raster)
+        return
+    }
+    let bounds = svg.path_bbox(flatten(path, pen.tf))
+    if fills { apply_paint(path, pen.fill, pen.fill_opacity, pen.rule, bounds, pen, scene, mut out, mut desk, depth)? }
+    if pen.stroke is .None || !(pen.width > 0.0) { return }
+    let style = svg.StrokeStyle { width: pen.width, cap: pen.cap, join: pen.join, miter_limit: pen.miter }
+    let tol = std.f64.max(0.08 / pen.tf.max_scale(), 1e-9)
+    let outline = svg.path_buf_new(64)
+    if pen.dash.is_empty() {
+        svg.expand_stroke(path, style, tol, mut desk.stroke, mut outline)
+    } else {
+        svg.expand_stroke(dash_path(flatten(path, pen.tf), pen.dash, pen.dash_from), style, tol, mut desk.stroke, mut outline)
+    }
+    apply_paint(outline, pen.stroke, pen.stroke_opacity, .NonZero, bounds, pen, scene, mut out, mut desk, depth)?
+}
+
+fn apply_paint(
+    path: svg.PathBuf, paint: Paint2, opacity: f64, rule: svg.FillRule, bounds: svg.BBox, pen: Pen, scene: Scene,
+    mut out: svg.Canvas, mut desk: Desk, depth: u64,
+) fails { SvgError } {
+    match paint {
+        .None => ()
+        .Color(c) => svg.raster_fill_solid(mut out, path, pen.tf, rule, svg.pack_premul(c, opacity), mut desk.raster)
+        .Url(id, backup) => {
+            let server = scene.ids.get_cloned(id)
+            if server is .Some(s) {
+                if s.local() == "pattern" {
+                    let tile = new_layer(out, mut desk)?
+                    draw_pattern(s, bounds, pen, scene, mut tile, mut desk, depth)?
+                    let cover = new_layer(out, mut desk)?
+                    svg.raster_fill_solid(mut cover, path, pen.tf, rule, 0xFFFF_FFFF, mut desk.raster)
+                    multiply(mut tile, cover, false)
+                    svg.composite_layer(mut out, tile, opacity)
+                    return
+                }
+                if gradient_of(s, bounds, pen, scene, opacity) is .Some(g) {
+                    let layer = new_layer(out, mut desk)?
+                    svg.raster_fill_solid(mut layer, path, pen.tf, rule, 0xFFFF_FFFF, mut desk.raster)
+                    shade(mut layer, g)
+                    svg.composite_layer(mut out, layer, 1.0)
+                    return
+                }
+            }
+            if backup is .Some(c) { svg.raster_fill_solid(mut out, path, pen.tf, rule, svg.pack_premul(c, opacity), mut desk.raster) }
+        }
+    }
+}
+
+/// The attribute from `el`, or from the elements its `href` chain leads to.
+fn chained(el: Element, name: str, scene: Scene) -> Option<str> {
+    let at = el.clone()
+    for _ in 0..16 {
+        if at.attr(name) is .Some(v) { return .Some(v.clone()) }
+        let .Some(next) = target_of(at, scene) else { return .None }
+        at = next.clone()
+    }
+    .None
+}
+
+/// `el`, or the first element of its `href` chain that has child elements.
+fn with_children(el: Element, scene: Scene) -> Element {
+    let at = el.clone()
+    for _ in 0..16 {
+        if at.children.any({ c => !c.is_text() }) { return at }
+        let .Some(next) = target_of(at, scene) else { return at }
+        at = next.clone()
+    }
+    at
+}
+
+/// Maps the unit square onto `b`; `None` for an empty box.
+fn unit_box(b: svg.BBox) -> Option<svg.Transform> {
+    let w = b.max_x - b.min_x
+    let h = b.max_y - b.min_y
+    if !b.valid || !(w > 0.0) || !(h > 0.0) { return .None }
+    .Some(svg.tf_mul(svg.tf_translate(b.min_x, b.min_y), svg.tf_scale(w, h)))
+}
+
+fn gradient_of(el: Element, bounds: svg.BBox, pen: Pen, scene: Scene, opacity: f64) -> Option<Gradient> {
+    let radial = el.local() == "radialGradient"
+    if !radial && el.local() != "linearGradient" { return .None }
+    let stops = stops_of(with_children(el, scene), pen.color)
+    if stops.is_empty() { return .None }
+    let in_user = (chained(el, "gradientUnits", scene) ?? "") == "userSpaceOnUse"
+    let w = if in_user { scene.w } else { 1.0 }
+    let h = if in_user { scene.h } else { 1.0 }
+    let shape: GradShape = if radial {
+        let cx = length(chained(el, "cx", scene) ?? "50%", w)?
+        let cy = length(chained(el, "cy", scene) ?? "50%", h)?
+        let r = length(chained(el, "r", scene) ?? "50%", std.f64.sqrt((w * w + h * h) / 2.0))?
+        let fx = length(chained(el, "fx", scene) ?? "", w) ?? cx
+        let fy = length(chained(el, "fy", scene) ?? "", h) ?? cy
+        // A focus outside the circle moves just inside it.
+        let far = std.f64.sqrt((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy))
+        if far > r * 0.999 && far > 0.0 {
+            fx = cx + (fx - cx) * r * 0.999 / far
+            fy = cy + (fy - cy) * r * 0.999 / far
+        }
+        .Radial { cx, cy, r, fx, fy }
+    } else {
+        .Linear {
+            x1: length(chained(el, "x1", scene) ?? "0%", w)?
+            y1: length(chained(el, "y1", scene) ?? "0%", h)?
+            x2: length(chained(el, "x2", scene) ?? "100%", w)?
+            y2: length(chained(el, "y2", scene) ?? "0%", h)?
+        }
+    }
+    let flat = match shape {
+        .Linear { x1, y1, x2, y2 } => x1 == x2 && y1 == y2
+        .Radial { r, .. } => !(r > 0.0)
+    }
+    if flat || stops.len() == 1 {
+        // Nothing to run along: the last stop colours everything.
+        stops = [stops[stops.len() - 1]]
+        shape = .Linear { x1: 0.0, y1: 0.0, x2: 1.0, y2: 0.0 }
+    }
+    let tf = pen.tf
+    if !in_user { tf = svg.tf_mul(tf, unit_box(bounds)?) }
+    let matrix = chained(el, "gradientTransform", scene) ?? ""
+    let raw: [u8] = matrix
+    tf = svg.tf_mul(tf, svg.parse_transform(raw, svg.Span { start: 0, end: raw.len() }))
+    let spread: svg.SpreadMethod = match chained(el, "spreadMethod", scene) ?? "" {
+        "reflect" => .Reflect
+        "repeat" => .Repeat
+        _ => .Pad
+    }
+    .Some(Gradient { shape, inverse: tf.invert()?, spread, ramp: bake_ramp(stops, opacity) })
+}
+
+fn stops_of(el: Element, color: svg.Rgba8) -> Vec<svg.GradStop> {
+    let out: Vec<svg.GradStop> = []
+    for child in el.children {
+        if child.local() != "stop" { continue }
+        let offset = ratio(child.attr("offset") ?? "0") ?? 0.0
+        // Offsets never go backwards.
+        if out.len() > 0 { offset = std.f64.max(offset, out[out.len() - 1].offset) }
+        let own = color_of(prop(child, "color") ?? "") ?? color
+        let text = prop(child, "stop-color") ?? "black"
+        let c = if std.text.eq_ignore_ascii_case(text, "currentcolor") { own } else { color_of(text) ?? svg.rgba_black() }
+        out.push(svg.GradStop { offset, color: c, opacity: ratio(prop(child, "stop-opacity") ?? "1") ?? 1.0 })
+    }
+    out
+}
+
+fn draw_pattern(el: Element, bounds: svg.BBox, pen: Pen, scene: Scene, mut out: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    let .Some(unit) = unit_box(bounds) else { return }
+    let in_user = (chained(el, "patternUnits", scene) ?? "") == "userSpaceOnUse"
+    let w = if in_user { scene.w } else { 1.0 }
+    let h = if in_user { scene.h } else { 1.0 }
+    let x = length(chained(el, "x", scene) ?? "0", w) ?? 0.0
+    let y = length(chained(el, "y", scene) ?? "0", h) ?? 0.0
+    let tw = length(chained(el, "width", scene) ?? "0", w) ?? 0.0
+    let th = length(chained(el, "height", scene) ?? "0", h) ?? 0.0
+    if !in_user {
+        x = bounds.min_x + x * unit.a
+        y = bounds.min_y + y * unit.d
+        tw *= unit.a
+        th *= unit.d
+    }
+    if !(tw > 0.0) || !(th > 0.0) { return }
+    let matrix = chained(el, "patternTransform", scene) ?? ""
+    let raw: [u8] = matrix
+    let base = svg.tf_mul(pen.tf, svg.parse_transform(raw, svg.Span { start: 0, end: raw.len() }))
+    let .Some(back) = base.invert() else { return }
+    // The canvas corners in pattern space say which tiles show.
+    let seen = svg.bbox_empty()
+    for i in 0..4 {
+        let p = back.apply(if i % 2 == 0 { 0.0 } else { out.width.to_f64() }, if i < 2 { 0.0 } else { out.height.to_f64() })
+        svg.bbox_include(mut seen, p.x, p.y)
+    }
+    let x0 = std.f64.floor((seen.min_x - x) / tw)
+    let y0 = std.f64.floor((seen.min_y - y) / th)
+    let nx = std.f64.ceil((seen.max_x - x) / tw) - x0
+    let ny = std.f64.ceil((seen.max_y - y) / th) - y0
+    if nx * ny > 4096.0 { return }
+    let source = with_children(el, scene)
+    let tile_pen = Pen { tf: base, color: svg.rgba_black(), fill: .Color(svg.rgba_black()), stroke: .None }
+    for j in 0..ny.to_u64() {
+        for i in 0..nx.to_u64() {
+            let at = svg.tf_translate(x + (x0 + i.to_f64()) * tw, y + (y0 + j.to_f64()) * th)
+            let p = dress(source, tile_pen)
+            p.tf = svg.tf_mul(base, at)
+            draw_viewport(source, p, tw, th, scene, mut out, mut desk, depth + 1)?
+        }
+    }
+}
+
+/// The untransformed bounds of what `el` draws.
+fn bounds_of(el: Element, tf: svg.Transform, scene: Scene, mut b: svg.BBox, depth: u64) {
+    if el.is_text() || is_undrawn(el.local()) || depth > MAX_DRAW_DEPTH { return }
+    let path = svg.path_buf_new(16)
+    if shape_path(el, scene, mut path) {
+        for cmd in flatten(path, svg.tf_scale(8.0, 8.0)).cmds {
+            match cmd {
+                .Move { x, y } | .Line { x, y } => {
+                    let p = tf.apply(x, y)
+                    svg.bbox_include(mut b, p.x, p.y)
+                }
+                _ => ()
+            }
+        }
+        return
+    }
+    if el.local() == "use" {
+        if target_of(el, scene) is .Some(t) {
+            let at = svg.tf_mul(tf, svg.tf_translate(len_attr(el, "x", scene.w, 0.0), len_attr(el, "y", scene.h, 0.0)))
+            bounds_of(t, svg.tf_mul(at, transform_of(t, "transform")), scene, mut b, depth + 1)
+        }
+        return
+    }
+    for child in el.children { bounds_of(child, svg.tf_mul(tf, transform_of(child, "transform")), scene, mut b, depth + 1) }
+}
+
+fn apply_clip(clip: Element, el: Element, pen: Pen, scene: Scene, mut layer: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    if clip.local() != "clipPath" { return }
+    let p = dress(clip, Pen { tf: pen.tf, color: svg.rgba_black(), fill: .Color(svg.rgba_black()), stroke: .None })
+    p.tf = svg.tf_mul(pen.tf, transform_of(clip, "transform"))
+    let hole = new_layer(layer, mut desk)?
+    let drawable = true
+    if (clip.attr("clipPathUnits") ?? "") == "objectBoundingBox" {
+        let b = svg.bbox_empty()
+        bounds_of(el, svg.tf_identity(), scene, mut b, depth)
+        match unit_box(b) {
+            .Some(u) => p.tf = svg.tf_mul(p.tf, u)
+            .None => drawable = false
+        }
+    }
+    if drawable {
+        let was = desk.clipping
+        desk.clipping = true
+        draw_children(clip, p, scene, mut hole, mut desk, depth)?
+        desk.clipping = was
+    }
+    // A clip path can itself be clipped.
+    if find_url(clip, "clip-path", scene) is .Some(outer) {
+        if depth < MAX_DRAW_DEPTH { apply_clip(outer, el, pen, scene, mut hole, mut desk, depth + 1)? }
+    }
+    multiply(mut layer, hole, false)
+}
+
+fn apply_mask(mask: Element, el: Element, pen: Pen, scene: Scene, mut layer: svg.Canvas, mut desk: Desk, depth: u64) fails { SvgError } {
+    if mask.local() != "mask" { return }
+    let b = svg.bbox_empty()
+    bounds_of(el, svg.tf_identity(), scene, mut b, depth)
+    let shown = new_layer(layer, mut desk)?
+    let .Some(unit) = unit_box(b) else {
+        multiply(mut layer, shown, false)
+        return
+    }
+    let p = dress(mask, Pen { tf: pen.tf, color: svg.rgba_black(), fill: .Color(svg.rgba_black()), stroke: .None })
+    if (mask.attr("maskContentUnits") ?? "") == "objectBoundingBox" { p.tf = svg.tf_mul(pen.tf, unit) }
+    draw_children(mask, p, scene, mut shown, mut desk, depth)?
+    let in_user = (mask.attr("maskUnits") ?? "") == "userSpaceOnUse"
+    let w = if in_user { scene.w } else { 1.0 }
+    let h = if in_user { scene.h } else { 1.0 }
+    let area = svg.path_buf_new(8)
+    svg.build_rect_path(
+        mut area, len_attr(mask, "x", w, -0.1 * w), len_attr(mask, "y", h, -0.1 * h),
+        len_attr(mask, "width", w, 1.2 * w), len_attr(mask, "height", h, 1.2 * h), 0.0, 0.0,
+    )
+    let region_tf = if in_user { pen.tf } else { svg.tf_mul(pen.tf, unit) }
+    let hole = new_layer(layer, mut desk)?
+    svg.raster_fill_solid(mut hole, area, region_tf, .NonZero, 0xFFFF_FFFF, mut desk.raster)
+    multiply(mut shown, hole, false)
+    let by_alpha = (prop(mask, "mask-type") ?? "") == "alpha"
+    multiply(mut layer, shown, !by_alpha)
+}
+
+/// `path` with its curves cut into lines short enough for `tf`'s scale.
+fn flatten(path: svg.PathBuf, tf: svg.Transform) -> svg.PathBuf {
+    let scale = tf.max_scale()
+    let out = svg.path_buf_new(path.cmds.len() * 4)
+    let at = svg.Pt { x: 0.0, y: 0.0 }
+    let from = at
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => {
+                out.move_to(x, y)
+                at = svg.Pt { x, y }
+                from = at
+            }
+            .Line { x, y } => {
+                out.line_to(x, y)
+                at = svg.Pt { x, y }
+            }
+            .Quad { cx, cy, x, y } => {
+                let ax = at.x + (cx - at.x) * 2.0 / 3.0
+                let ay = at.y + (cy - at.y) * 2.0 / 3.0
+                flatten_cubic(mut out, at, ax, ay, x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0, x, y, scale)
+                at = svg.Pt { x, y }
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                flatten_cubic(mut out, at, c1x, c1y, c2x, c2y, x, y, scale)
+                at = svg.Pt { x, y }
+            }
+            .Close => {
+                out.close()
+                at = from
+            }
+        }
+    }
+    out
+}
+
+fn gap(ax: f64, ay: f64, bx: f64, by: f64) -> f64 { std.f64.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)) }
+
+fn flatten_cubic(mut out: svg.PathBuf, p: svg.Pt, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64, scale: f64) {
+    let reach = (gap(p.x, p.y, ax, ay) + gap(ax, ay, bx, by) + gap(bx, by, x, y)) * scale
+    let n = std.num.clamp(std.f64.sqrt(reach * 4.0).to_u64(), 4, 128)
+    for i in 1..n {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let k0 = u * u * u
+        let k1 = 3.0 * u * u * t
+        let k2 = 3.0 * u * t * t
+        let k3 = t * t * t
+        out.line_to(k0 * p.x + k1 * ax + k2 * bx + k3 * x, k0 * p.y + k1 * ay + k2 * by + k3 * y)
+    }
+    out.line_to(x, y)
+}
+
+/// Cuts a path of lines into its dashes.
+fn dash_path(path: svg.PathBuf, dash: [f64], offset: f64) -> svg.PathBuf {
+    let total = 0.0
+    for d in dash { total += d }
+    let phase = offset - std.f64.floor(offset / total) * total
+    let first: u64 = 0
+    while phase >= dash[first] && first + 1 < dash.len() {
+        phase -= dash[first]
+        first += 1
+    }
+    let out = svg.path_buf_new(path.cmds.len() * 2)
+    let run = DashRun { ix: first, left: dash[first] - phase }
+    let at = svg.Pt { x: 0.0, y: 0.0 }
+    let from = at
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => {
+                at = svg.Pt { x, y }
+                from = at
+                run = DashRun { ix: first, left: dash[first] - phase }
+            }
+            .Close => {
+                dash_line(mut out, mut run, dash, at, from)
+                at = from
+            }
+            .Line { x, y } => {
+                let to = svg.Pt { x, y }
+                dash_line(mut out, mut run, dash, at, to)
+                at = to
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+struct DashRun {
+    ix: u64
+    left: f64
+    /// The current dash already has its first point.
+    drawing: bool = false
+}
+
+fn dash_line(mut out: svg.PathBuf, mut run: DashRun, dash: [f64], a: svg.Pt, b: svg.Pt) {
+    let whole = gap(a.x, a.y, b.x, b.y)
+    if !(whole > 0.0) { return }
+    let done = 0.0
+    while out.cmds.len() < 100_000 {
+        let on = run.ix % 2 == 0
+        if on && !run.drawing {
+            out.move_to(a.x + (b.x - a.x) * done / whole, a.y + (b.y - a.y) * done / whole)
+            run.drawing = true
+        }
+        if done + run.left > whole {
+            run.left -= whole - done
+            if on { out.line_to(b.x, b.y) }
+            return
+        }
+        done += run.left
+        if on { out.line_to(a.x + (b.x - a.x) * done / whole, a.y + (b.y - a.y) * done / whole) }
+        run.drawing = false
+        run.ix = (run.ix + 1) % dash.len()
+        run.left = dash[run.ix]
+    }
+}

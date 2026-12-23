@@ -1,0 +1,335 @@
+/// The import pipeline. Everything dropped, pasted or downloaded goes through `Library.add`, so
+/// drag-out and copy always use the same clean optimized file.
+namespace viyal.core
+
+/// Icons are written to the index in transactions of this many.
+const BATCH: u64 = 500
+/// Progress is reported at least this often.
+const PROGRESS_EVERY: u64 = 200
+
+/// Where imported icons land.
+@derive(Eq, Copy)
+pub struct Target {
+    pub set: Option<i64> = .None
+    pub group: Option<i64> = .None
+}
+
+@derive(Eq)
+pub enum Source {
+    Path(str)
+    Bytes(Vec<u8>)
+}
+
+/// One thing to import.
+@derive(Eq)
+pub struct Item {
+    pub name: str
+    pub source: Source
+    /// Set to create or reuse by name (a dropped folder), overriding the target's set.
+    pub set_name: Option<str> = .None
+    /// Nested group names below the target group (subfolders of a dropped folder).
+    pub group_path: Vec<str> = []
+    /// Stable id inside its set (`prefix:name` for Iconify), so updates keep tags and groups.
+    pub source_key: Option<str> = .None
+}
+
+pub fn bytes_item(name: str, bytes: [u8]) -> Item { Item { name: name.clone(), source: .Bytes(bytes.to_vec()) } }
+
+@derive(Eq, Copy)
+pub struct Progress {
+    pub done: u64
+    pub total: u64
+}
+
+@derive(Eq)
+pub struct Failure {
+    pub name: str
+    pub reason: str
+}
+
+@derive(Eq)
+pub struct Report {
+    /// Newly stored icons.
+    pub added: u64 = 0
+    /// Icons already in their set, linked rather than copied.
+    pub duplicates: u64 = 0
+    /// Icons whose content changed for the same `source_key` (an Iconify update).
+    pub updated: u64 = 0
+    pub failed: Vec<Failure> = []
+    /// Every icon the import touched, new or existing, in input order.
+    pub icon_ids: Vec<i64> = []
+    pub sets_created: Vec<i64> = []
+}
+
+/// Expands dropped paths into import items. A folder becomes a set named after it and its
+/// subfolders become nested groups; hidden files and anything not `.svg`/`.png` are skipped.
+pub fn collect_paths(paths: [str]) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    for path in paths {
+        let clean = std.path.normalize(path)
+        match (try std.sys.Fs.stat(clean)) {
+            .Ok(st) => {
+                if st.kind == .Dir { walk(clean, .Some(leaf(clean)), [], mut out) }
+                else if is_icon_file(clean) { out.push(file_item(clean, .None, [])) }
+            }
+            .Err(_) => ()
+        }
+    }
+    out
+}
+
+fn leaf(path: str) -> str { (try std.path.file_name_in(.Posix, path)).ok() ?? path }
+
+fn walk(dir: str, set: Option<str>, groups: [str], mut out: Vec<Item>) needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+    entries.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        let path = "$dir/${e.name}"
+        if e.kind == .Dir {
+            let below = groups.to_vec()
+            below.push(e.name.clone())
+            walk(path, set, below, mut out)
+        } else if e.kind == .File && is_icon_file(path) {
+            out.push(file_item(path, set, groups))
+        }
+    }
+}
+
+fn is_icon_file(path: str) -> bool {
+    let low = path.ascii_lower_str()
+    low.ends_with(".svg") || low.ends_with(".png")
+}
+
+fn file_item(path: str, set_name: Option<str>, group_path: [str]) -> Item {
+    Item { name: viyal.svg.name_from_filename(leaf(path)), source: .Path(path.clone()), set_name: set_name.clone(), group_path: group_path.to_vec() }
+}
+
+/// An item after the slow, parallel part of the pipeline.
+struct Ready {
+    name: str
+    hash: str
+    kind: Kind
+    width: f64
+    height: f64
+    view_box: Option<str>
+    style: Option<str>
+    color_count: i64
+    bytes: i64
+    source_key: Option<str>
+}
+
+fn why_svg(e: viyal.svg.SvgError) -> str { e.message() }
+
+/// Reads, cleans and stores one item's files.
+fn prepare(root: str, item: Item) -> Ready needs { std.sys.Fs } fails { Error } {
+    let raw: Vec<u8> = match item.source {
+        .Path(p) => {
+            let len = io(try std.sys.Fs.stat(p))?.len
+            if len > viyal.svg.MAX_ICON_BYTES { fail .Svg(.TooLarge(len)) }
+            io(try std.sys.Fs.read(p))?
+        }
+        .Bytes(b) => b.clone()
+    }
+    if raw.len() > viyal.svg.MAX_ICON_BYTES { fail .Svg(.TooLarge(raw.len())) }
+    let hash = hash_hex(raw)
+    let thumb_path = thumb_file(root, hash)
+    let out = Ready {
+        name: item.name.clone(), hash: hash.clone(), kind: .Png, width: 0.0, height: 0.0, view_box: .None, style: .None
+        color_count: 0, bytes: raw.len().to_i64(), source_key: item.source_key.clone()
+    }
+    if viyal.svg.looks_like_png(raw) {
+        let .Some((w, h)) = viyal.svg.png_size(raw) else { fail .Unsupported("unreadable PNG") }
+        store_thumb(thumb_path, raw, false)?
+        out.width = w.to_f64()
+        out.height = h.to_f64()
+    } else {
+        if !viyal.svg.looks_like_svg(raw) { fail .Unsupported("not an SVG or PNG file") }
+        let p = clean(try viyal.svg.process(raw))?
+        io(try write_once(optimized_file(root, hash), p.optimized))?
+        store_thumb(thumb_path, p.optimized, true)?
+        let f = p.facts
+        out.kind = .Svg
+        out.width = f.width.to_f64()
+        out.height = f.height.to_f64()
+        out.view_box = .Some("${viyal.svg.num(f.view_box[0])} ${viyal.svg.num(f.view_box[1])} ${viyal.svg.num(f.view_box[2])} ${viyal.svg.num(f.view_box[3])}")
+        out.style = .Some(f.style.as_str())
+        out.color_count = f.colors.len().to_i64()
+    }
+    io(try write_once(original_file(root, hash, out.kind), raw))?
+    out
+}
+
+fn clean<T>(move r: std.Result<T, viyal.svg.SvgError>) -> T fails { Error } {
+    match move r {
+        .Ok(v) => v
+        .Err(e) => fail .Svg(e)
+    }
+}
+
+fn store_thumb(path: str, bytes: [u8], is_svg: bool) needs { std.sys.Fs } fails { Error } {
+    if io(try std.sys.Fs.exists(path))? { return }
+    let png = clean(try viyal.svg.thumbnail_png(bytes, is_svg, THUMB_PX))?
+    io(try write_once(path, png))?
+}
+
+fn hash_hex(raw: [u8]) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(raw)
+    let out: str = ""
+    for b in h.finish() { out.push_hex_u64(b.to_u64(), 2) }
+    out
+}
+
+@derive(Eq, Copy)
+enum Outcome { Added, Duplicate, Updated }
+
+struct Placement {
+    set: Option<i64>
+    group: Option<i64>
+}
+
+/// Runs `items` through the pipeline into `target`, reporting progress as it goes.
+pub fn Library.add(mut lib: Library, items: [Item], target: Target, progress: |Progress| -> ()) -> Report
+    needs { Sqlite, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let report = Report {}
+    let total = items.len()
+    let done: u64 = 0
+    progress(Progress { done, total })
+
+    // Resolve sets and groups up front (cheap, serial).
+    let places: Vec<Placement> = []
+    for item in items {
+        let set = target.set
+        if item.set_name is .Some(name) { set = .Some(lib.set_by_name_or_create(name, mut report.sets_created)?) }
+        let group = target.group
+        for name in item.group_path { group = .Some(lib.group_by_name_or_create(group, name)?) }
+        places.push(Placement { set, group })
+    }
+
+    let root = lib.root.clone()
+    let from: u64 = 0
+    while from < total {
+        let to = std.num.min(from + BATCH, total)
+        let prepared = std.tasks.par_map_dynamic(items[from..to], 4) { item => try prepare(root, item) }
+        lib.store_batch(items, places, from, prepared, mut report)?
+        while done < to {
+            done = std.num.min(done + PROGRESS_EVERY, to)
+            progress(Progress { done, total })
+        }
+        from = to
+    }
+    lib.vocab = .None
+    report
+}
+
+fn Library.store_batch(
+    mut lib: Library, items: [Item], places: [Placement], from: u64, prepared: [std.Result<Ready, Error>], mut report: Report,
+) needs { Sqlite, std.sys.Clock } fails { Error } {
+    lib.db.begin()?
+    errdefer lib.db.rollback()
+    for i in 0..prepared.len() {
+        match prepared[i] {
+            .Ok(ready) => {
+                let place = places[from + i]
+                let (id, outcome) = lib.insert_ready(ready, place.set)?
+                match outcome {
+                    .Added => report.added += 1
+                    .Duplicate => report.duplicates += 1
+                    .Updated => report.updated += 1
+                }
+                if place.group is .Some(g) {
+                    let _ = lib.db.run("INSERT OR IGNORE INTO group_icons (group_id, icon_id) VALUES (?1, ?2)", [.Int(g), .Int(id)])?
+                }
+                report.icon_ids.push(id)
+            }
+            .Err(e) => report.failed.push(Failure { name: items[from + i].name.clone(), reason: e.message() })
+        }
+    }
+    lib.db.commit()?
+}
+
+fn Library.insert_ready(mut lib: Library, r: Ready, set: Option<i64>) -> (i64, Outcome) needs { Sqlite, std.sys.Clock } fails { Error } {
+    // Same content already in this set: link, don't copy. Restore it if it was trashed.
+    let existing = lib.db.one(
+        "SELECT id FROM icons WHERE IFNULL(set_id, 0) = IFNULL(?1, 0) AND hash = ?2", [maybe(set), .Text(r.hash.clone())],
+    ) { row => row.int(0) }?
+    if existing is .Some(id) {
+        let _ = lib.db.run("UPDATE icons SET deleted_at = NULL WHERE id = ?1", [.Int(id)])?
+        return (id, .Duplicate)
+    }
+    // Same source key with new content: an upstream update. Keep the row (and with it tags
+    // and groups), swap the file.
+    if r.source_key is .Some(key) {
+        let prior = lib.db.one("SELECT id FROM icons WHERE set_id = ?1 AND source_key = ?2", [maybe(set), .Text(key.clone())]) { row => row.int(0) }?
+        if prior is .Some(id) {
+            let _ = lib.db.run(
+                "UPDATE icons SET hash = ?2, kind = ?3, width = ?4, height = ?5, view_box = ?6, style = ?7, color_count = ?8, bytes = ?9, deleted_at = NULL WHERE id = ?1",
+                [
+                    .Int(id), .Text(r.hash.clone()), .Text(r.kind.ext()), .Real(r.width), .Real(r.height)
+                    maybe_text(r.view_box), maybe_text(r.style), .Int(r.color_count), .Int(r.bytes)
+                ],
+            )?
+            return (id, .Updated)
+        }
+    }
+    let _ = lib.db.run(
+        "INSERT INTO icons (hash, set_id, name, kind, width, height, view_box, style, color_count, bytes, source_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        [
+            .Text(r.hash.clone()), maybe(set), .Text(r.name.clone()), .Text(r.kind.ext()), .Real(r.width), .Real(r.height)
+            maybe_text(r.view_box), maybe_text(r.style), .Int(r.color_count), .Int(r.bytes), maybe_text(r.source_key), .Int(now_ms())
+        ],
+    )?
+    let id = lib.db.last_id()
+    let syns = synonyms_for(mut lib.db, r.name)?
+    let _ = lib.db.run(
+        "INSERT INTO icons_fts (rowid, name, tags, synonyms) VALUES (?1, ?2, '', ?3)", [.Int(id), .Text(r.name.clone()), .Text(syns.clone())],
+    )?
+    (id, .Added)
+}
+
+/// One icon of a downloaded set (an Iconify set, say).
+@derive(Eq)
+pub struct SetIcon {
+    pub name: str
+    pub svg: str
+    /// Category names, which become search synonyms of the icon's first word.
+    pub categories: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Installed {
+    pub set: i64
+    pub report: Report
+}
+
+/// Installs or updates a downloaded set. Icons are keyed by `prefix:name`, so an update
+/// replaces changed icons in place and keeps their tags, groups and notes.
+pub fn Library.install_set(mut lib: Library, prefix: str, name: str, version: Option<str>, icons: [SetIcon], progress: |Progress| -> ()) -> Installed
+    needs { Sqlite, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let set = lib.iconify_set(prefix, name, version)?
+    let items: Vec<Item> = []
+    let pairs: Vec<(str, str)> = []
+    for i in icons {
+        let raw: [u8] = i.svg
+        items.push(Item {
+            name: i.name.replace("-", " ").replace("_", " "), source: .Bytes(raw.to_vec()), source_key: .Some("$prefix:${i.name}")
+        })
+        let own = words(i.name)
+        if own.is_empty() { continue }
+        for c in i.categories {
+            for w in words(c) {
+                if w != own[0] { pairs.push((own[0].clone(), w.clone())) }
+            }
+        }
+    }
+    let report = lib.add(items, Target { set: .Some(set) }, progress)?
+    if !pairs.is_empty() {
+        lib.add_synonyms(pairs)?
+        lib.db.begin()?
+        errdefer lib.db.rollback()
+        lib.reindex(report.icon_ids)?
+        lib.db.commit()?
+    }
+    Installed { set, report }
+}

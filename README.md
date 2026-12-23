@@ -19,12 +19,17 @@ brew trust praveenjuge/tap
 brew install --cask praveenjuge/tap/viyal
 ```
 
-Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). Needs macOS 15 or later.
+Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). Needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Build
 
+Install [Blood](https://blood-lang.org) and Xcode's command line tools, then:
+
 ```sh
-cargo run -p viyal-app
+blood pkg fetch
+blood run viyal.main
 ```
 
-Built in Rust with [Rune](https://github.com/anomalyco/rune). MIT licensed.
+`blood test` runs the tests, and `scripts/bundle.sh` makes `dist/Viyal.app`.
+
+Built in [Blood](https://blood-lang.org). MIT licensed.

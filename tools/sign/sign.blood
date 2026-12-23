@@ -1,0 +1,77 @@
+/// Signs Viyal's update feed, and makes the key it's signed with:
+///
+///   viyal-sign keygen SEED_FILE
+///   viyal-sign manifest VERSION SEQUENCE ZIP URL OUT
+///
+/// `keygen` writes the secret seed as base64 and prints the public half as hex. `manifest` takes
+/// that seed from UPDATE_SIGNING_KEY.
+namespace viyal.sign
+
+struct Stop { why: str }
+
+fn keygen(path: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Stop } {
+    let seed = match (try std.crypto.ed25519_keygen()) {
+        .Ok(s) => s
+        .Err(_) => fail Stop { why: "couldn't make a key" }
+    }
+    if (try std.sys.Fs.write_atomic(path, std.enc.base64_str(seed, .Standard))) is .Err(e) { fail Stop { why: "$e" } }
+    say("${std.enc.hex_str(std.crypto.ed25519_public(seed))}\n")
+}
+
+fn seed_from(text: str) -> [u8; 32] fails { Stop } {
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(text.trim(), .Standard)
+    let .Some(bytes) = raw else { fail Stop { why: "UPDATE_SIGNING_KEY isn't base64" } }
+    if bytes.len() != 32 { fail Stop { why: "UPDATE_SIGNING_KEY isn't a 32-byte seed" } }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { seed[i] = bytes[i] }
+    seed
+}
+
+fn manifest(args: [str], secret: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let n: Option<u64> = try std.num.parse_u64(args[1])
+    let .Some(sequence) = n else { fail Stop { why: "the sequence isn't a number" } }
+    let seed = seed_from(secret)?
+    let key = std.crypto.ed25519_public(seed)
+    if viyal.update.key_from_hex(viyal.update.PUBLIC_KEY) != Option.Some(key) {
+        fail Stop { why: "UPDATE_SIGNING_KEY doesn't match the public key in src/update/key.blood, so no app would accept this feed" }
+    }
+    let zip = match (try std.sys.Fs.read(args[2])) {
+        .Ok(b) => b
+        .Err(e) => fail Stop { why: "$e" }
+    }
+    let m = viyal.update.Manifest { sequence, version: args[0].clone(), targets: [] }
+    let sha256 = std.enc.hex_str(std.crypto.sha256(zip))
+    let t = viyal.update.Target { key: viyal.update.TARGET.clone(), url: args[3].clone(), size: zip.len(), sha256, signature: "" }
+    t.signature = viyal.update.sign(m, t, seed)
+    m.targets.push(t)
+    if (try std.sys.Fs.write_atomic(args[4], viyal.update.to_json(m))) is .Err(e) { fail Stop { why: "$e" } }
+    say("Signed ${args[4]} for Viyal ${args[0]}\n")
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out_or_broken_pipe(text) }
+
+pub fn main() -> u8 {
+    let code: u8 = 0
+    provide { std.sys.Host } {
+        let args: Vec<str> = []
+        let i: u64 = 0
+        while std.sys.Env.arg(i) is .Some(a) {
+            args.push(a.clone())
+            i += 1
+        }
+        let what = if args.is_empty() { "" } else { args[0].clone() }
+        let secret = std.sys.Env.var("UPDATE_SIGNING_KEY") ?? ""
+        let done: Result<(), Stop> = if what == "keygen" && args.len() == 2 {
+            try keygen(args[1])
+        } else if what == "manifest" && args.len() == 6 {
+            try manifest(args[1..], secret)
+        } else {
+            .Err(Stop { why: "usage: viyal-sign keygen SEED_FILE | manifest VERSION SEQUENCE ZIP URL OUT" })
+        }
+        if done is .Err(e) {
+            say("${e.why}\n")
+            code = 1
+        }
+    }
+    code
+}

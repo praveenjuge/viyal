@@ -1,0 +1,130 @@
+/// The icon grid. Only the rows on screen are built, and each row's icons are one picture.
+namespace viyal.app
+
+const PAD: f32 = GRID_PAD
+const BAR_W: f32 = 6.0
+
+/// Mouse and wheel anywhere in the grid; `x` and `y` are inside the card's border.
+fn State.grid_input(s: State, move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    let x = ev.x - 1.0
+    let y = ev.y - 1.0
+    match ev.kind {
+        .Down { button, clicks } => {
+            let at = s.tile_at(x, y)
+            if button is .Right { return .Send(.MenuAt(at)) }
+            if clicks == 2 && !ev.mods.cmd && !ev.mods.shift && at is .Some(i) { return .Send(.DoublePress(i)) }
+            .Send(.Press { at, cmd: ev.mods.cmd, shift: ev.mods.shift, x, y })
+        }
+        .Move => {
+            if s.drag_over { return if s.drop_target == .Some(.Grid) { .Take } else { .Send(.DragHover(.Some(.Grid))) } }
+            if s.pressed is .Some(_) { return .Send(.Pull(x, y)) }
+            let at = s.tile_at(x, y)
+            if at == s.hover { .Take } else { .Send(.Hover(at)) }
+        }
+        .Up { button: _ } => .Send(.Release)
+        .Cancel => .Send(.Release)
+        .Leave => if s.hover is .None { .Pass } else { .Send(.Hover(.None)) }
+        .Wheel { dx: _, dy, precise: _ } => .Send(.Scroll(dy))
+        _ => .Pass
+    }
+}
+
+fn State.tile(s: State, mut v: ui.View<Msg>, p: Palette, g: Grid, i: u64) {
+    let t = s.tiles[i]
+    let on = s.selected.contains(t.id)
+    let st = v.style(ui.Style {
+        radius: 8.0, pad: ui.Insets { left: 6.0, top: s.zoom + 25.0, right: 6.0, bottom: 0.0 }, border_w: if on { 1.0 } else { 0.0 }, border: .Some(p.accent)
+        bg: .Some(if on { p.picked } else if s.hover == .Some(i) { p.hover } else { p.clear }), transition: .Snap
+    })
+    v.col("tile-${t.id}", ui.Box { style: st, w: .Fixed { pt: g.cell_w }, h: .Fixed { pt: g.cell_h } }) { mut v =>
+        line(mut v, "name", t.name, g.cell_w - 12.0, SMALL, false, if on { p.text } else { p.muted }, .Center)
+    }
+    if on { v.describe(ui.SELECTED, t.name) } else { v.describe(ui.SELECTABLE, t.name) }
+}
+
+pub fn State.grid_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let over = s.drop_target == .Some(.Grid) && s.dragging is .None
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(p.card), border_w: 1.0, border: .Some(if over { p.accent } else { p.line }), clip_children: true, transition: .Snap })
+    v.stack("grid", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        if s.tiles.is_empty() { s.empty(mut v, p) } else { s.rows(mut v, p) }
+    }
+    v.on_input { move ev => s.grid_input(move ev) }
+}
+
+fn State.rows(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let g = s.grid()
+    let (a, b) = g.visible(s.scroll)
+    let top = GRID_PAD + a.to_f32() * g.pitch() - s.scroll
+    let side = v.style(ui.Style { pad: ui.Insets { left: PAD, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.list("rows", ui.Box { style: side, w: .Fill, h: .Fill }, ui.ListAt { first: a, end: b, anchor: a, top, sticky: .None, count: g.rows }) { mut v =>
+        for r in a..b {
+            v.stack("row-$r", ui.Box { h: .Fixed { pt: g.pitch() } }) { mut v =>
+                v.row("tiles", ui.Box { gap: GRID_GAP, h: .Fixed { pt: g.cell_h } }) { mut v =>
+                    let from = r * g.cols
+                    for i in from..std.num.min(from + g.cols, s.tiles.len()) { s.tile(mut v, p, g, i) }
+                }
+                if s.strip_image(r) is .Some(id) {
+                    let n = std.num.min(g.cols, s.tiles.len() - r * g.cols).to_f32()
+                    let at = v.style(ui.Style { pad: ui.Insets { left: ((g.cell_w - s.zoom) / 2.0).floor(), top: 14.0, right: 0.0, bottom: 0.0 } })
+                    v.row("strip", ui.Box { style: at }) { mut v =>
+                        v.image("icons", ui.Size { w: (n - 1.0) * (g.cell_w + GRID_GAP) + s.zoom, h: s.zoom }, id)
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+    if g.max_scroll() > 0.0 { s.scrollbar(mut v, p, g) }
+}
+
+fn State.scrollbar(s: State, mut v: ui.View<Msg>, p: Palette, g: Grid) {
+    let track = g.view_h - 12.0
+    let knob = std.num.max(track * g.view_h / g.content_h, 32.0)
+    let y = (track - knob) * s.scroll / g.max_scroll()
+    let most = g.max_scroll()
+    v.row("scrollbar", ui.Box { h: .Fill }) { mut v =>
+        push_w(mut v, "gap")
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 2.0, top: 6.0 + y, right: 3.0, bottom: 0.0 } })
+        v.col("bar", ui.Box { style: pad, w: .Fixed { pt: BAR_W + 5.0 }, h: .Fill }) { mut v =>
+            let st = v.style(ui.Style { corners: .Capsule, bg: .Some(p.track), hover_bg: .Some(p.faint), pressed_bg: .Some(p.faint), transition: .Snap })
+            v.rect("knob", ui.Box { style: st, w: .Fixed { pt: BAR_W }, h: .Fixed { pt: knob } })
+            v.on_drag { ev =>
+                match ev.kind {
+                    // Follow the mouse from where the knob was picked up.
+                    .Move => .Some(Msg.ScrollTo((ev.rect.y - (BAR_H + 7.0) + ev.dy) / std.num.max(track - knob, 1.0) * most))
+                    _ => .None
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// What an empty grid says, and whether it offers to import.
+fn State.empty_text(s: State) -> (str, str, bool) {
+    if s.error is .Some(why) { return ("Viyal Can't Open Its Library", why.clone(), false) }
+    if !s.loaded { return ("", "", false) }
+    if !s.current_filter().is_empty() { return ("No Matches", "Try another word, or clear the filters.", false) }
+    match s.scope {
+        .All => ("No Icons Yet", "Drop SVG or PNG files here, or a folder of them.", true)
+        .Recent => ("Nothing Recent", "Icons you copy, drag or export show up here.", false)
+        .Trash => ("Trash Is Empty", "", false)
+        .Set(_) | .Group(_) => ("Empty", "Drop icons here to add them.", true)
+        .Tag(_) | .Smart(_) => ("Empty", "", false)
+    }
+}
+
+fn State.empty(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let (title, body, import) = s.empty_text()
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        if !title.is_empty() { words(mut v, "title", title, 14.0, true, p.text) }
+        if !body.is_empty() { words(mut v, "body", body, SMALL, false, p.muted) }
+        if import {
+            let pad = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+            v.row("actions", ui.Box { style: pad, w: .Hug, gap: 8.0 }) { mut v =>
+                button(mut v, p, "import", "Import Icons", .Normal, .Fixed { pt: button_w("Import Icons") }, .Do(.Import))
+                button(mut v, p, "iconify", "Browse Iconify", .Ghost, .Fixed { pt: button_w("Browse Iconify") }, .Do(.BrowseIconify))
+            }
+        }
+    }
+}

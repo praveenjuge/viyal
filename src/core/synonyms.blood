@@ -1,0 +1,165 @@
+/// Search synonyms: a bundled list, plus words Iconify sets attach to their icons.
+namespace viyal.core
+
+/// `term: synonym, synonym`: searching any synonym finds icons named with the term.
+const BUNDLED: str = r#"trash: delete, remove, bin, garbage, rubbish, discard
+close: x, cancel, dismiss, exit, cross
+add: plus, new, create, insert
+minus: subtract, remove, less
+check: tick, done, ok, confirm, success, checkmark
+search: find, magnifier, magnifying, lookup, zoom
+settings: gear, cog, preferences, options, config, configuration
+home: house, start, main
+user: person, profile, account, avatar, people
+users: people, team, group, members
+mail: email, envelope, message, inbox, letter
+message: chat, bubble, comment, conversation, talk
+bell: notification, alert, alarm, ring
+heart: like, love, favorite, favourite
+star: favorite, favourite, rate, rating, bookmark
+bookmark: save, saved, flag, ribbon
+edit: pencil, pen, write, modify, compose
+copy: duplicate, clone, clipboard
+paste: clipboard
+download: save, arrow down, get
+upload: arrow up, send, share
+share: send, export, forward
+link: chain, url, hyperlink, attach
+attach: paperclip, attachment, clip
+lock: secure, security, padlock, private, locked
+unlock: open, unlocked, unsecure
+key: password, access, credential
+eye: view, show, visible, preview, see
+eye off: hide, hidden, invisible
+calendar: date, schedule, event, day
+clock: time, watch, hour, timer
+camera: photo, picture, capture
+image: picture, photo, gallery, media
+video: film, movie, camera, record
+music: audio, sound, song, note
+volume: sound, speaker, audio
+mic: microphone, record, voice, audio
+phone: call, telephone, mobile
+cart: shopping, basket, buy, checkout
+bag: shopping, purchase, tote
+money: cash, dollar, currency, payment
+card: credit, payment, wallet
+wallet: money, payment, purse
+chart: graph, analytics, statistics, stats, report
+pie: chart, graph
+folder: directory, files
+file: document, page, paper
+document: file, page, text
+cloud: weather, storage, sync
+sun: light, day, brightness, weather
+moon: dark, night, theme
+globe: world, earth, international, language, web
+map: location, navigation
+pin: location, marker, place, map
+compass: navigation, direction
+filter: funnel, sort
+sort: order, arrange
+menu: hamburger, list, navigation, bars
+grid: layout, tiles, apps, dashboard
+list: menu, items, bullets
+refresh: reload, sync, update, rotate
+undo: back, revert, history
+redo: forward, repeat
+arrow: direction, pointer, chevron
+chevron: arrow, caret, angle
+play: start, run, video
+pause: stop, hold
+stop: square, halt
+info: information, about, help, details
+help: question, support, faq
+warning: alert, caution, danger, exclamation
+error: alert, danger, fail, problem
+power: off, shutdown, on, switch
+logout: sign out, exit, leave
+login: sign in, enter
+print: printer, paper
+code: brackets, developer, programming, source
+terminal: console, command, shell, prompt
+bug: issue, debug, insect
+database: storage, server, data
+server: database, hosting, rack
+wifi: wireless, internet, network, signal
+battery: power, charge, energy
+bluetooth: wireless, connection
+tag: label, price, category
+gift: present, reward, box
+trophy: award, winner, prize, cup
+fire: flame, hot, trending, popular
+lightning: bolt, flash, power, energy, fast
+thumbs up: like, approve, good
+thumbs down: dislike, bad
+smile: emoji, happy, face
+sad: emoji, unhappy, face
+book: read, library, education
+pencil: edit, write, draw
+brush: paint, design, art
+palette: color, colour, paint, theme
+layers: stack, levels
+crop: cut, resize, trim
+scissors: cut, clip
+zoom in: magnify, enlarge, plus
+zoom out: shrink, minus
+maximize: expand, fullscreen, enlarge
+minimize: collapse, shrink
+sidebar: panel, layout, drawer
+inbox: mail, tray, messages
+send: paper plane, submit, mail
+truck: delivery, shipping, transport
+car: vehicle, auto, transport
+plane: flight, airplane, travel
+building: office, company, business
+shield: security, protection, safe, privacy"#
+
+fn bundled_pairs() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in BUNDLED.split("\n") {
+        let halves = line.split(":")
+        if halves.len() != 2 { continue }
+        for s in halves[1].split(",") {
+            let syn = s.trim().clone()
+            if !syn.is_empty() { out.push((halves[0].trim().clone(), move syn)) }
+        }
+    }
+    out
+}
+
+fn seed(mut db: Db) needs { Sqlite } fails { Error } {
+    let sql: str = "INSERT OR IGNORE INTO synonyms (term, synonym) VALUES (?1, ?2)"
+    for (term, syn) in bundled_pairs() {
+        let _ = db.run(sql, [.Text(term.clone()), .Text(syn.clone())])?
+        // Two-way, so `delete` finds `trash` and `trash` finds `delete`.
+        let _ = db.run(sql, [.Text(syn.clone()), .Text(term.clone())])?
+    }
+}
+
+/// Space-separated synonyms for every word in `name`, for the search index.
+fn synonyms_for(mut db: Db, name: str) -> str needs { Sqlite } fails { Error } {
+    let out: Vec<str> = []
+    for word in words(name) {
+        out.append_move(db.all("SELECT synonym FROM synonyms WHERE term = ?1", [.Text(word.clone())]) { r => r.text(0) }?)
+    }
+    out.sort()
+    out.dedup()
+    std.text.join(out, " ")
+}
+
+/// Lower-cased words of a name, split on anything that isn't a letter or digit.
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    for c in s.chars() {
+        if std.text.is_alphanumeric(c) {
+            word.push_scalar(c)
+        } else if !word.is_empty() {
+            out.push(word.lower())
+            word = ""
+        }
+    }
+    if !word.is_empty() { out.push(word.lower()) }
+    out
+}

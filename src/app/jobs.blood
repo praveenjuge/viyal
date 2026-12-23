@@ -1,0 +1,301 @@
+/// Work that leaves the window's thread, and what comes back. A `Job` is plain data, so workers
+/// can run it on any thread and tests can run it in place.
+namespace viyal.app
+
+@derive(Eq)
+pub enum Job {
+    // The library's thread.
+    Sidebar
+    Grid { generation: u64, scope: viyal.core.Scope, filter: viyal.core.Filter }
+    Detail(i64)
+    Apply(viyal.core.Change)
+    Undo(viyal.core.Change)
+    Redo(viyal.core.Change)
+    TagNamed(str, Vec<i64>)
+    MoveToSet(Vec<i64>, i64)
+    EmptyTrash
+    NewGroup(Option<i64>)
+    NewSet
+    Rename(Target, str)
+    Delete(Target)
+    SaveSmart(str, viyal.core.Filter)
+    MoveGroup { id: i64, parent: Option<i64>, index: u64 }
+    Touch(Vec<i64>)
+    ImportPaths(Vec<str>, viyal.core.Target)
+    ImportSvg(str, viyal.core.Target)
+    Export(Vec<i64>, str, viyal.export.Options)
+    /// The icons' files as code: SVG, or JSX when the flag is on.
+    Code(Vec<viyal.core.Tile>, bool)
+    Install(str, viyal.iconify.Download)
+    // The network's thread.
+    Collections
+    Fetch { prefix: str, name: str }
+    CheckUpdate { manual: bool }
+    /// Swap in this version, already downloaded and checked.
+    InstallUpdate(str)
+    // The painters.
+    Paint(Picture)
+}
+
+/// Which worker a job belongs to.
+@derive(Copy, Eq)
+pub enum Lane { Library, Network, Paint }
+
+pub fn Job.lane(j: Job) -> Lane {
+    match j {
+        .Collections | .CheckUpdate { .. } | .InstallUpdate(_) => .Network
+        .Fetch { .. } => .Network
+        .Paint(_) => .Paint
+        _ => .Library
+    }
+}
+
+@derive(Eq)
+pub struct SidebarData {
+    pub sets: Vec<viyal.core.IconSet>
+    pub groups: Vec<viyal.core.Group>
+    pub tags: Vec<viyal.core.Tag>
+    pub smart: Vec<viyal.core.Smart>
+    pub totals: viyal.core.Totals
+}
+
+pub enum Reply {
+    Sidebar(SidebarData)
+    Grid { generation: u64, tiles: Vec<viyal.core.Tile> }
+    Detail(Detail)
+    NoDetail(str)
+    /// A change's label and its inverse.
+    Applied(str, viyal.core.Change)
+    Undone(viyal.core.Change)
+    Redone(viyal.core.Change)
+    Tagged(i64, Vec<i64>)
+    Moved(Vec<viyal.core.Move>)
+    Emptied(u64)
+    GroupMade(i64)
+    SetMade(i64)
+    /// Names or structure changed; reload.
+    Changed
+    SetDeleted(Vec<i64>)
+    SmartSaved(i64)
+    Touched
+    Importing(viyal.core.Progress)
+    Imported(viyal.core.Report)
+    ImportFailed(str)
+    Exported { files: u64, dir: str, ids: Vec<i64> }
+    ExportFailed(str)
+    Code { text: str, count: u64, jsx: bool, ids: Vec<i64> }
+    Collections(Vec<viyal.iconify.Collection>)
+    CollectionsFailed(str)
+    Installing(Installing)
+    Fetched(str, viyal.iconify.Download)
+    Installed(str, viyal.core.Installed)
+    InstallFailed(str, str)
+    Painted(Painted)
+    Update(UpdateNews)
+    /// The library couldn't be opened.
+    Closed(str)
+    Failed(str, str)
+    /// A network job is over.
+    Idle
+}
+
+/// Runs a library job. `send` takes progress on the way to the answer.
+pub fn run_library(job: Job, mut lib: viyal.core.Library, send: |move Reply| -> ()) -> Reply
+    needs { viyal.core.Sqlite, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    match (try library_work(job, mut lib, |move r| send(move r))) {
+        .Ok(r) => r
+        .Err(e) => {
+            let why = e.message()
+            match job {
+                .ImportPaths(_, _) | .ImportSvg(_, _) => .ImportFailed(why)
+                .Export(_, _, _) => .ExportFailed(why)
+                .Install(_, _) => .InstallFailed("Install failed", why)
+                .Detail(_) => .NoDetail(why)
+                _ => .Failed(job.trouble(), why)
+            }
+        }
+    }
+}
+
+/// What a failed job says.
+fn Job.trouble(j: Job) -> str {
+    match j {
+        .Sidebar => "Couldn't load the sidebar"
+        .Grid { .. } => "Search failed"
+        .Apply(c) => c.label()
+        .Undo(_) => "Undo failed"
+        .Redo(_) => "Redo failed"
+        .TagNamed(_, _) => "Couldn't add the tag"
+        .MoveToSet(_, _) => "Couldn't move the icons"
+        .EmptyTrash => "Couldn't empty the Trash"
+        .NewGroup(_) => "Couldn't make a group"
+        .NewSet => "Couldn't make a set"
+        .Rename(_, _) => "Couldn't rename it"
+        .Delete(t) => match t {
+            .Set(_) => "Couldn't delete the set"
+            .Group(_) => "Couldn't delete the group"
+            .Tag(_) => "Couldn't delete the tag"
+            _ => "Couldn't delete the collection"
+        }
+        .SaveSmart(_, _) => "Couldn't save the collection"
+        .MoveGroup { .. } => "Couldn't move the group"
+        _ => "Something went wrong"
+    }
+}
+
+fn library_work(job: Job, mut lib: viyal.core.Library, send: |move Reply| -> ()) -> Reply
+    needs { viyal.core.Sqlite, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { viyal.core.Error } {
+    match job {
+        .Sidebar => .Sidebar(SidebarData {
+            sets: lib.sets()?, groups: lib.groups()?, tags: lib.tags()?, smart: lib.smart_collections()?, totals: lib.totals()?
+        })
+        .Grid { generation, scope, filter } => .Grid { generation, tiles: lib.query_tiles(scope, filter)? }
+        .Detail(id) => .Detail(detail_of(mut lib, id)?)
+        .Apply(c) => .Applied(c.label(), c.apply(mut lib)?)
+        .Undo(c) => .Undone(c.apply(mut lib)?)
+        .Redo(c) => .Redone(c.apply(mut lib)?)
+        .TagNamed(name, ids) => .Tagged(lib.tag_id(name)?, ids.clone())
+        .MoveToSet(ids, set) => {
+            let moves: Vec<viyal.core.Move> = []
+            for id in ids { moves.push(viyal.core.Move { icon: id, set: .Some(set) }) }
+            .Moved(lib.restore_sets(moves)?)
+        }
+        .EmptyTrash => .Emptied(lib.empty_trash()?)
+        .NewGroup(parent) => .GroupMade(lib.create_group(parent, "New Group")?)
+        .NewSet => .SetMade(lib.create_set("New Set")?)
+        .Rename(t, name) => {
+            match t {
+                .Set(id) => lib.rename_set(id, name)?
+                .Group(id) => lib.rename_group(id, name)?
+                .Tag(id) => lib.rename_tag(id, name)?
+                .Smart(id) => {
+                    let c = lib.smart_collection(id)?
+                    lib.update_smart(id, name, c.filter)?
+                }
+                _ => ()
+            }
+            .Changed
+        }
+        .Delete(t) => match t {
+            .Set(id) => .SetDeleted(lib.delete_set(id)?)
+            .Group(id) => { lib.delete_group(id)?; .Changed }
+            .Tag(id) => { lib.delete_tag(id)?; .Changed }
+            .Smart(id) => { lib.delete_smart(id)?; .Changed }
+            _ => .Changed
+        }
+        .SaveSmart(name, filter) => .SmartSaved(lib.create_smart(name, filter)?)
+        .MoveGroup { id, parent, index } => { lib.move_group(id, parent, index)?; .Changed }
+        .Touch(ids) => { lib.touch(ids)?; .Touched }
+        .ImportPaths(paths, target) => {
+            let items = viyal.core.collect_paths(paths)
+            .Imported(lib.add(items, target) { p => send(.Importing(p)) }?)
+        }
+        .ImportSvg(text, target) => {
+            let raw: [u8] = text
+            .Imported(lib.add([viyal.core.bytes_item("Pasted icon", raw)], target) { p => send(.Importing(p)) }?)
+        }
+        .Export(ids, dir, options) => .Exported { files: export_icons(mut lib, ids, dir, options)?, dir: dir.clone(), ids: ids.clone() }
+        .Code(tiles, jsx) => code_of(lib, tiles, jsx)
+        .Install(name, d) => {
+            let prefix = d.prefix
+            let done = lib.install_set(prefix, name, d.version, d.icons) { p =>
+                // The download was the first half of the bar.
+                let half = viyal.core.Progress { done: p.total / 2 + p.done / 2, total: p.total }
+                send(.Installing(Installing { prefix: prefix.clone(), progress: half }))
+            }?
+            .Installed(name.clone(), move done)
+        }
+        _ => .Changed
+    }
+}
+
+fn detail_of(mut lib: viyal.core.Library, id: i64) -> Detail needs { viyal.core.Sqlite, std.sys.Fs } fails { viyal.core.Error } {
+    let icon = lib.icon(id)?
+    let set: Option<str> = .None
+    if icon.set_id is .Some(sid) {
+        for x in lib.sets()? { if x.id == sid { set = .Some(x.name.clone()) } }
+    }
+    let size = icon.bytes
+    if (try std.sys.Fs.stat(lib.original_path(icon))) is .Ok(m) { size = m.len.to_i64() }
+    let svg = (try lib.svg_text(icon)).ok() ?? .None
+    let tags = lib.icon_tags(id)?
+    let groups = lib.icon_groups(id)?
+    Detail { icon: move icon, set, tags, groups, svg, original_bytes: size }
+}
+
+fn export_icons(mut lib: viyal.core.Library, ids: [i64], dir: str, options: viyal.export.Options) -> u64
+    needs { viyal.core.Sqlite, std.sys.Fs } fails { viyal.core.Error } {
+    let sets = lib.sets()?
+    let list: Vec<viyal.export.Icon> = []
+    for icon in lib.icons(ids)? {
+        let bytes = match (try std.sys.Fs.read(lib.export_path(icon))) {
+            .Ok(b) => b
+            .Err(e) => fail .Io("$e")
+        }
+        let set: str = ""
+        if icon.set_id is .Some(sid) { for x in sets { if x.id == sid { set = x.name.clone() } } }
+        list.push(viyal.export.Icon { name: icon.name.clone(), set, is_svg: icon.kind == .Svg, bytes: move bytes })
+    }
+    match (try viyal.export.export(list, dir, options)) {
+        .Ok(files) => files.len()
+        .Err(e) => fail .Io("$e")
+    }
+}
+
+/// The icons' optimized files as SVG or JSX text. PNG icons have no code and are left out.
+fn code_of(lib: viyal.core.Library, tiles: [viyal.core.Tile], jsx: bool) -> Reply needs { std.sys.Fs } {
+    let out: str = ""
+    let count: u64 = 0
+    let ids: Vec<i64> = []
+    for t in tiles {
+        ids.push(t.id)
+        if t.kind != .Svg { continue }
+        let got: Option<str> = try std.sys.Fs.read_text(viyal.core.export_file(lib.root(), t.hash, t.kind))
+        let .Some(svg) = got else { continue }
+        if count > 0 { out.push("\n") }
+        if jsx { out.push(viyal.export.to_jsx(svg, t.name)) } else { out.push(svg) }
+        count += 1
+    }
+    .Code { text: out, count, jsx, ids }
+}
+
+/// What the network's thread works with, read once at the start: only the main thread may look
+/// at the environment.
+pub struct Places {
+    /// Where sets come from, and where their lists and downloads are cached.
+    pub iconify: viyal.iconify.Client
+    /// Where a new version waits to be installed.
+    pub updates: str
+}
+
+pub fn places(root: str) -> Places needs { std.sys.Env } {
+    let base = std.sys.Env.var("VIYAL_ICONIFY_BASE") ?? viyal.iconify.DEFAULT_BASE
+    let cache: Option<str> = if root.is_empty() { .None } else { .Some("$root/cache/iconify") }
+    Places { iconify: viyal.iconify.Client { base, cache }, updates: viyal.update.updates_dir() }
+}
+
+/// Runs an Iconify job. A list from an earlier visit is sent first, so browsing works offline;
+/// `.None` when that turns out to be all there is.
+pub fn run_iconify(job: Job, client: viyal.iconify.Client, send: |move Reply| -> ()) -> Option<Reply> needs { viyal.iconify.Web, std.sys.Fs } {
+    match job {
+        .Collections => {
+            let cached = client.cached_collections()
+            let had = cached is .Some(_)
+            if move cached is .Some(sets) { send(.Collections(move sets)) }
+            match (try client.collections()) {
+                .Ok(sets) => .Some(.Collections(sets))
+                .Err(e) => if had { .None } else { .Some(.CollectionsFailed(e.message())) }
+            }
+        }
+        .Fetch { prefix, name } => {
+            let got = try client.fetch_set(prefix) { done, total =>
+                send(.Installing(Installing { prefix: prefix.clone(), progress: viyal.core.Progress { done: done / 2, total } }))
+            }
+            match move got {
+                .Ok(d) => .Some(.Fetched(name.clone(), move d))
+                .Err(e) => .Some(.InstallFailed("Download failed", e.message()))
+            }
+        }
+        _ => .None
+    }
+}

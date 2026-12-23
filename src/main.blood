@@ -1,0 +1,15 @@
+/// Viyal: a fast, local icon library for macOS.
+namespace viyal
+
+/// The library to open: `VIYAL_LIBRARY` when set, else the one in Application Support.
+fn library_root() -> str needs { std.sys.Env } { std.sys.Env.var("VIYAL_LIBRARY") ?? viyal.core.default_root() }
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        viyal.core.Sqlite, viyal.native.Bridge, viyal.iconify.Web.Curl
+    } {
+        viyal.app.run(library_root())
+    }
+    0
+}

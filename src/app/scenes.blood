@@ -1,0 +1,99 @@
+/// Every state of the window worth looking at, built from generated libraries. Tests render each
+/// one, and `viyal.shots` takes pictures of them.
+namespace viyal.app
+
+pub const SCENES: [str; 13] = ["empty", "library-500", "library-50k", "selected", "zoomed", "checker", "multi", "search", "filters", "export", "iconify", "empty-trash", "error"]
+
+pub bundle Inside = { viyal.core.Sqlite, viyal.iconify.Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+
+/// Runs what `s` asked for right here instead of on workers, until nothing's left to do.
+/// Effects stay in `s.effects` for a test to look at.
+pub fn settle(mut s: State, mut lib: viyal.core.Library) needs { Inside } {
+    let client = viyal.iconify.Client { base: viyal.iconify.DEFAULT_BASE, cache: .None }
+    while !s.jobs.is_empty() {
+        for j in std.mem.replace(mut s.jobs, []) {
+            let early: Vec<Reply> = []
+            let last: Option<Reply> = match j.lane() {
+                .Library => .Some(run_library(j, mut lib) { move r => early.push(move r) })
+                .Network => run_iconify(j, client) { move r => early.push(move r) }
+                .Paint => .None
+            }
+            for r in move early { update(mut s, .Got(move r)) }
+            if move last is .Some(r) { update(mut s, .Got(move r)) }
+        }
+    }
+}
+
+/// A window's state over an open library, loaded.
+pub fn state_on(mut lib: viyal.core.Library, root: str) -> State needs { Inside } {
+    let s = State.new(root)
+    update(mut s, .Boot)
+    settle(mut s, mut lib)
+    s
+}
+
+/// A library of `count` generated icons over a few sets under `base`, built on first use.
+pub fn fixture_library(base: str, count: u64) -> str needs { Inside } fails { viyal.core.Error, std.sys.IoError } {
+    let root = "$base/library-$count.viyal"
+    if std.sys.Fs.exists("$root/.ready")? { return root }
+    let _ = try std.sys.Fs.remove_tree(root)
+    let source = "$base/source-$count"
+    let _ = try std.sys.Fs.remove_tree(source)
+    std.sys.Fs.make_dir_all(source)?
+    viyal.core.write_fixtures(source, count)?
+    let lib = viyal.core.open(root)?
+    defer lib.close()
+    if count > 0 {
+        let paths: Vec<str> = []
+        for e in std.sys.Fs.list(source)? { paths.push("$source/${e.name}") }
+        paths.sort()
+        let _ = lib.add(viyal.core.collect_paths(paths), viyal.core.Target {}, { _p => () })?
+        let product = lib.create_group(.None, "Product")?
+        let _ = lib.create_group(.Some(product), "Navigation")?
+        let _ = lib.create_group(.None, "Marketing")?
+        let tag = lib.tag_id("favorite")?
+        let first: Vec<i64> = []
+        for i in 1..13i64 { first.push(i) }
+        let _ = lib.add_tag(tag, first)?
+        let _ = lib.tag_id("outline")?
+    }
+    std.sys.Fs.write_atomic("$root/.ready", "")?
+    let _ = try std.sys.Fs.remove_tree(source)
+    root
+}
+
+/// How many icons a scene's library holds.
+pub fn scene_size(name: str) -> u64 {
+    match name {
+        "empty" | "iconify" | "error" => 0
+        "library-50k" => 50_000
+        _ => 500
+    }
+}
+
+/// A few sets for the Iconify browser's scene, so it draws without the network.
+fn sample_sets() -> Vec<viyal.iconify.Collection> {
+    let out: Vec<viyal.iconify.Collection> = []
+    let list: [(str, str, u64, str); 5] = [("lucide", "Lucide", 1650, "ISC"), ("tabler", "Tabler Icons", 5900, "MIT"), ("ph", "Phosphor", 9072, "MIT"), ("heroicons", "HeroIcons", 1288, "MIT"), ("mdi", "Material Design Icons", 7447, "Apache 2.0")]
+    for (prefix, name, total, license) in list { out.push(viyal.iconify.Collection { prefix: prefix.clone(), name: name.clone(), total, author: "", license: license.clone(), category: "" }) }
+    out
+}
+
+/// Puts a loaded window into scene `name`.
+pub fn stage_scene(mut s: State, mut lib: viyal.core.Library, name: str) needs { Inside } {
+    match name {
+        "selected" => s.press_tile(3, false, false)
+        "zoomed" => s.set_zoom(ZOOM_MAX)
+        "checker" => { s.press_tile(3, false, false); s.preview_bg = .Checker }
+        "multi" => { for i in 0..6u64 { s.press_tile(i, true, false) } }
+        "search" => s.set_search("arow")
+        "filters" => { update(mut s, .Toggle(.Style(.Stroke))); s.filter_open = true }
+        "export" => { s.press_tile(0, false, false); s.open_export() }
+        "iconify" => { s.open(.Iconify); s.iconify.sets = sample_sets(); s.iconify.phase = .Ready }
+        "empty-trash" => s.open(.EmptyTrash)
+        "error" => update(mut s, .Got(.Closed("The disk is full.")))
+        _ => ()
+    }
+    s.effects = []
+    settle(mut s, mut lib)
+}

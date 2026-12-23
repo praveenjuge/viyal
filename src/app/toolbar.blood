@@ -1,0 +1,137 @@
+/// The title band: the panes' toggles, search, filters and zoom. Its empty parts move the window.
+namespace viyal.app
+
+/// The traffic lights' room when nothing else is to their right.
+const LIGHTS_W: f32 = 80.0
+const SEARCH_W: f32 = 260.0
+
+fn band_input(move ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Down { button, clicks } => if button is .Left { if clicks == 2 { .Send(.ZoomWindow) } else { .Send(.MoveWindow) } } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Where the filter button starts, so its popover can hang under it.
+pub fn State.filters_x(s: State) -> f32 {
+    let bar: f32 = if s.sidebar_open { std.num.max(s.sidebar_w, LIGHTS_W + 40.0) } else { LIGHTS_W + 40.0 }
+    bar + 10.0 + s.search_w() + 8.0
+}
+
+fn State.search_w(s: State) -> f32 { std.num.clamp(s.width - 560.0, 140.0, SEARCH_W) }
+
+pub fn State.toolbar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.stack("bar", ui.Box { h: .Fixed { pt: BAR_H } }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(p.clear) })
+        v.rect("band", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_input { move ev => band_input(move ev) }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+        v.row("tools", ui.Box { style: pad, h: .Fill, align: .Center }) { mut v =>
+            gap_w(mut v, "lights", LIGHTS_W)
+            s.icon_button(mut v, p, "sidebar", "sidebar", if s.sidebar_open { "Hide Sidebar" } else { "Show Sidebar" }, 28.0, .Do(.ToggleSidebar))
+            gap_w(mut v, "gap", s.filters_x() - s.search_w() - 8.0 - LIGHTS_W - 28.0)
+            s.field(mut v, p, "search", "Search icons", "Search", .Search, s.search, .Fixed { pt: s.search_w() }, .Some("search"))
+            gap_w(mut v, "gap2", 8.0)
+            let active = s.filter.active_count()
+            let label = if active > 0 { "Filters $active" } else { "Filters" }
+            v.stack("filters", ui.Box { w: .Fixed { pt: text_width(label, BODY).ceil() + 44.0 }, h: .Fixed { pt: CONTROL_H } }) { mut v =>
+                let st = v.style(ui.Style {
+                    pad: ui.Insets { left: 30.0, top: 6.0, right: 8.0, bottom: 6.0 }, radius: 7.0, font: font(BODY, true), text_align: .Some(.Left), color: .Some(p.text)
+                    bg: .Some(if s.filter_open { p.hover } else { p.clear }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.track), transition: .Snap
+                })
+                v.button_box("hit", label, .Fill, .Fill, st, .ToggleFilters)
+                v.describe(if s.filter_open { ui.EXPANDED } else { 0u8 }, "")
+                let over = v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 6.0, right: 0.0, bottom: 6.0 } })
+                v.row("mark", ui.Box { style: over, h: .Fill }) { mut v => s.glyph(mut v, "icon", "filter", false) }
+            }
+            push_w(mut v, "gap3")
+            slider(mut v, p, "zoom", "Icon Size", s.zoom, ZOOM_MIN, ZOOM_MAX, 96.0) { z => Msg.SetZoom(z) }
+            gap_w(mut v, "gap4", 10.0)
+            s.icon_button(mut v, p, "inspector", "inspector", if s.inspector_open { "Hide Inspector" } else { "Show Inspector" }, 28.0, .Do(.ToggleInspector))
+        }
+    }
+}
+
+const POPOVER_W: f32 = 320.0
+
+/// Lays checkboxes out over as many lines as they need.
+fn State.checks(s: State, mut v: ui.View<Msg>, p: Palette, key: str, list: [(str, bool, Check)]) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        let i: u64 = 0
+        let r: u64 = 0
+        while i < list.len {
+            let from = i
+            let w: f32 = 0.0
+            while i < list.len {
+                let need = 24.0 + (text_width(list[i].0, BODY) + 8.0).ceil() + 12.0
+                if i > from && w + need > POPOVER_W - 32.0 { break }
+                w += need
+                i += 1
+            }
+            v.row("line-$r", ui.Box { gap: 12.0 }) { mut v =>
+                for j in from..i { s.checkbox(mut v, p, "c-$j", list[j].0, list[j].1, .Toggle(list[j].2)) }
+            }
+            r += 1
+        }
+    }
+}
+
+pub fn State.filter_popover(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("filter-layer", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(p.clear) })
+        v.rect("backdrop", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(.ToggleFilters)
+        v.decorative()
+        let x = std.num.clamp(s.filters_x(), 8.0, std.num.max(s.width - POPOVER_W - 8.0, 8.0))
+        let at = v.style(ui.Style { pad: ui.Insets { left: x, top: BAR_H - 4.0, right: 0.0, bottom: 0.0 } })
+        v.row("at", ui.Box { style: at, h: .Hug }) { mut v =>
+            v.col("popover", ui.Box { style: panel(mut v, p, 16.0), w: .Fixed { pt: POPOVER_W }, h: .Hug, gap: 16.0 }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .ToggleFilters)
+                let f = s.filter
+                v.col("type", ui.Box { gap: 8.0 }) { mut v =>
+                    words(mut v, "title", "Type", SMALL, true, p.muted)
+                    s.checks(mut v, p, "list", [("SVG", f.kinds.contains(viyal.core.Kind.Svg), Check.Kind(.Svg)), ("PNG", f.kinds.contains(viyal.core.Kind.Png), Check.Kind(.Png))])
+                }
+                v.col("style", ui.Box { gap: 8.0 }) { mut v =>
+                    words(mut v, "title", "Style", SMALL, true, p.muted)
+                    s.checks(mut v, p, "list", [
+                        ("Stroke", f.styles.contains(viyal.svg.Style.Stroke), Check.Style(.Stroke))
+                        ("Fill", f.styles.contains(viyal.svg.Style.Fill), Check.Style(.Fill))
+                        ("Mixed", f.styles.contains(viyal.svg.Style.Mixed), Check.Style(.Mixed))
+                    ])
+                }
+                v.col("size", ui.Box { gap: 8.0 }) { mut v =>
+                    words(mut v, "title", "Size", SMALL, true, p.muted)
+                    let picked: u64 = 0
+                    for i in 0..viyal.core.SIZE_RANGES.len() { if viyal.core.SIZE_RANGES[i] == f.size { picked = i } }
+                    segments(mut v, p, "ranges", "Size", ["Any", "Small", "Medium", "Large"], picked, POPOVER_W - 34.0) { i => Msg.SetSize(viyal.core.SIZE_RANGES[i]) }
+                }
+                if !s.tags.is_empty() {
+                    v.col("tags", ui.Box { gap: 8.0 }) { mut v =>
+                        words(mut v, "title", "Tags", SMALL, true, p.muted)
+                        let list: Vec<(str, bool, Check)> = []
+                        for t in s.tags { list.push((t.name.clone(), f.tags.contains(t.id), Check.Tag(t.id))) }
+                        s.checks(mut v, p, "list", list)
+                    }
+                }
+                if !s.current_filter().is_empty() {
+                    let rule = v.style(ui.Style { bg: .Some(p.line) })
+                    v.rect("rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    v.row("actions", ui.Box { justify: .SpaceBetween }) { mut v =>
+                        button(mut v, p, "clear", "Clear", .Ghost, .Fixed { pt: button_w("Clear") }, .ClearFilters)
+                        button(mut v, p, "save", "Save as Collection", .Normal, .Fixed { pt: button_w("Save as Collection") }, .AskSmart)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The surface of popovers, dialogs and notes.
+pub fn panel(mut v: ui.View<Msg>, p: Palette, pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.all(pad), radius: 12.0, bg: .Some(p.card), border_w: 1.0, border: .Some(p.line)
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.28, overlay: true, blocks_input: true, transition: .Snap
+    })
+}
