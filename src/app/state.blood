@@ -142,6 +142,8 @@ pub struct State {
     pub drop_target: Option<Target> = .None
     /// The tile the mouse went down on, until it comes up or turns into a drag.
     pub pressed: Option<u64> = .None
+    /// That tile was one of several picked, which stay picked until the mouse comes up.
+    pub held: bool = false
     pub press_x: f32 = 0.0
     pub press_y: f32 = 0.0
     pub dragging: Option<Dragging> = .None

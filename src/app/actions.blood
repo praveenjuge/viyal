@@ -553,8 +553,8 @@ pub fn update(mut s: State, move m: Msg) {
                     s.press_x = x
                     s.press_y = y
                     // Pressing a picked tile keeps the rest picked, in case this turns into a drag.
-                    let held = i < s.tiles.len() && !cmd && !shift && s.selected.len() > 1 && s.selected.contains(s.tiles[i].id)
-                    if !held { s.press_tile(i, cmd, shift) }
+                    s.held = i < s.tiles.len() && !cmd && !shift && s.selected.len() > 1 && s.selected.contains(s.tiles[i].id)
+                    if !s.held { s.press_tile(i, cmd, shift) }
                 }
                 .None => s.select_none()
             }
@@ -580,8 +580,9 @@ pub fn update(mut s: State, move m: Msg) {
         }
         .Release => {
             // A plain click on one of several picked tiles picks just that one.
-            if s.pressed is .Some(i) && i < s.tiles.len() && s.selected.len() > 1 && s.anchor != .Some(i) { s.press_tile(i, false, false) }
+            if s.pressed is .Some(i) && i < s.tiles.len() && s.held { s.press_tile(i, false, false) }
             s.pressed = .None
+            s.held = false
         }
         .Hover(at) => s.hover = at
         .Scroll(by) => { s.scroll += by; s.clamp_scroll(); s.hover = .None }

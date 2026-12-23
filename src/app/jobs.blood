@@ -274,16 +274,17 @@ pub fn places(root: str) -> Places needs { std.sys.Env } {
     Places { iconify: viyal.iconify.Client { base, cache }, updates: viyal.update.updates_dir() }
 }
 
-/// Runs an Iconify job. A list from an earlier visit is sent first, so browsing works offline.
-pub fn run_iconify(job: Job, client: viyal.iconify.Client, send: |move Reply| -> ()) -> Reply needs { viyal.iconify.Web, std.sys.Fs } {
+/// Runs an Iconify job. A list from an earlier visit is sent first, so browsing works offline;
+/// `.None` when that turns out to be all there is.
+pub fn run_iconify(job: Job, client: viyal.iconify.Client, send: |move Reply| -> ()) -> Option<Reply> needs { viyal.iconify.Web, std.sys.Fs } {
     match job {
         .Collections => {
             let cached = client.cached_collections()
             let had = cached is .Some(_)
             if move cached is .Some(sets) { send(.Collections(move sets)) }
             match (try client.collections()) {
-                .Ok(sets) => .Collections(sets)
-                .Err(e) => if had { .Idle } else { .CollectionsFailed(e.message()) }
+                .Ok(sets) => .Some(.Collections(sets))
+                .Err(e) => if had { .None } else { .Some(.CollectionsFailed(e.message())) }
             }
         }
         .Fetch { prefix, name } => {
@@ -291,10 +292,10 @@ pub fn run_iconify(job: Job, client: viyal.iconify.Client, send: |move Reply| ->
                 send(.Installing(Installing { prefix: prefix.clone(), progress: viyal.core.Progress { done: done / 2, total } }))
             }
             match move got {
-                .Ok(d) => .Fetched(name.clone(), move d)
-                .Err(e) => .InstallFailed("Download failed", e.message())
+                .Ok(d) => .Some(.Fetched(name.clone(), move d))
+                .Err(e) => .Some(.InstallFailed("Download failed", e.message()))
             }
         }
-        _ => .Idle
+        _ => .None
     }
 }

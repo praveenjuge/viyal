@@ -477,3 +477,33 @@ test "search is fast on 50,000 icons" {
         }
     }
 }
+
+test "letting go after picking a range keeps the range" {
+    provide { viyal.core.Sqlite, Demo, std.tasks.PoolTasks, std.sys.Host } {
+        let r = rig(30)?
+        r.act(.Press { at: .Some(1), cmd: false, shift: false, x: 0.0, y: 0.0 })
+        r.act(.Release)
+        r.act(.Press { at: .Some(4), cmd: false, shift: true, x: 0.0, y: 0.0 })
+        r.act(.Release)
+        assert r.s.selected.len() == 4
+        // A plain click on one of them picks just that one, even where the range began.
+        r.act(.Press { at: .Some(1), cmd: false, shift: false, x: 0.0, y: 0.0 })
+        assert r.s.selected.len() == 4
+        r.act(.Release)
+        assert r.s.selected.len() == 1 && r.s.selected.contains(r.s.tiles[1].id)
+        r.done()
+    }
+}
+
+test "browsing Iconify offline shows the last list and nothing more" {
+    provide { Demo, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("viyal")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.write_atomic("${dir.path()}/collections.json", r#"{"demo":{"name":"Demo","total":1}}"#)?
+        let client = viyal.iconify.Client { base: "http://test", cache: .Some(dir.path().clone()) }
+        let sent: Vec<Reply> = []
+        let last = run_iconify(.Collections, client) { move r => sent.push(move r) }
+        assert sent.len() == 1 && sent[0] is .Collections(_)
+        assert last is .None
+    }
+}

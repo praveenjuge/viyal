@@ -85,3 +85,13 @@ test "size follows the document" {
     let forced = rasterize("<svg width='10' height='20' viewBox='0 0 40 20'/>", 128)?
     assert forced.width == 64 && forced.height == 128
 }
+
+test "a transform on the document moves the whole drawing" {
+    let moved = rasterize("<svg width='20' height='20' viewBox='0 0 10 10' transform='translate(4 0)'><rect width='2' height='2' fill='red'/></svg>", 40)?
+    assert moved.rgba[(2 * 40 + 2) * 4 + 3] == 0u8
+    assert moved.rgba[(2 * 40 + 10) * 4 + 3] == 255u8
+    // Browsers turn it about the middle.
+    let turned = rasterize("<svg width='20' height='20' viewBox='0 0 20 20' transform='rotate(180)'><rect width='5' height='5' fill='red'/></svg>", 20)?
+    assert turned.rgba[(2 * 20 + 2) * 4 + 3] == 0u8
+    assert turned.rgba[(17 * 20 + 17) * 4 + 3] == 255u8
+}

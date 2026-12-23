@@ -36,7 +36,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Test
-        run: blood test
+        run: blood test --timeout='viyal.core.import 5000 SVGs quickly=180'
 
       - name: Import signing certificate
         id: cert

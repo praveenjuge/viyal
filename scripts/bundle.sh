@@ -19,7 +19,7 @@ export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
 rm -rf "$APP" "$ZIP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 blood build viyal.main --target macos-arm64 --opt s -o "$APP/Contents/MacOS/viyal"
-strip -x "$APP/Contents/MacOS/viyal"
+strip -x "$APP/Contents/MacOS/viyal" 2>/dev/null # It warns that this breaks the signature, which comes next.
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -13,13 +13,13 @@ pub fn settle(mut s: State, mut lib: viyal.core.Library) needs { Inside } {
     while !s.jobs.is_empty() {
         for j in std.mem.replace(mut s.jobs, []) {
             let early: Vec<Reply> = []
-            let last = match j.lane() {
-                .Library => run_library(j, mut lib) { move r => early.push(move r) }
+            let last: Option<Reply> = match j.lane() {
+                .Library => .Some(run_library(j, mut lib) { move r => early.push(move r) })
                 .Network => run_iconify(j, client) { move r => early.push(move r) }
-                .Paint => Reply.Idle
+                .Paint => .None
             }
             for r in move early { update(mut s, .Got(move r)) }
-            update(mut s, .Got(move last))
+            if move last is .Some(r) { update(mut s, .Got(move r)) }
         }
     }
 }

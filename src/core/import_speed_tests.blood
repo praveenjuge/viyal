@@ -6,15 +6,22 @@ test "import 5000 SVGs quickly" {
         defer std.test.TempDir.close_quiet(move dir)
         let lib = open("${dir.path()}/Library.viyal")?
         let src = "${dir.path()}/src"
+        let t0 = std.sys.Clock.now()
         write_fixtures(src, 5000)?
+        std.sys.Stdio.eprintln("made 5000 icons in ${(std.sys.Clock.now() - t0) / 1_000_000} ms")
         let items = collect_paths([src])
         let started = std.sys.Clock.now()
         let reports: u64 = 0
         let report = lib.add(items, Target {}) { _ => reports += 1 }?
-        assert std.sys.Clock.now() - started < 120_000_000_000
+        let took = std.sys.Clock.now() - started
+        std.sys.Stdio.eprintln("imported them in ${took / 1_000_000} ms")
+        // Tests run unoptimized; the app itself is several times faster.
+        assert took < 120_000_000_000
         assert report.added == 5000
         assert reports >= 25
+        let t1 = std.sys.Clock.now()
         let again = lib.add(items, Target {}) { _ => () }?
+        std.sys.Stdio.eprintln("found them all again in ${(std.sys.Clock.now() - t1) / 1_000_000} ms")
         assert again.added == 0 && again.duplicates == 5000
         lib.close()
     }

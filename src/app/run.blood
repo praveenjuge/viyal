@@ -37,8 +37,8 @@ fn network_worker(at: Places, jobs: std.sync.Channel<Job>, done: std.sync.Channe
             .CheckUpdate { manual } => post(done, .Update(UpdateNews { news: viyal.update.check(VERSION, at.updates), manual }))
             .InstallUpdate(version) => post(done, .Update(UpdateNews { news: viyal.update.install(version, at.updates), manual: true }))
             _ => {
-                let r = run_iconify(job, at.iconify) { move r => post(done, move r) }
-                post(done, move r)
+                let last = run_iconify(job, at.iconify) { move r => post(done, move r) }
+                if move last is .Some(r) { post(done, move r) }
             }
         }
         post(done, .Idle)

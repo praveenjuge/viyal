@@ -82,6 +82,13 @@ fn draw_svg(text: str, max_side: u32) -> svg.Surface fails { SvgError } {
         fill: .Color(svg.rgba_black())
         stroke: .None
     }
+    // The document's own transform works on the finished drawing, about its middle.
+    if root.attr("transform") is .Some(_) {
+        let k = w.to_f64() / doc_w
+        let to = svg.tf_mul(svg.tf_translate(w.to_f64() / 2.0, h.to_f64() / 2.0), svg.tf_scale(k, k))
+        let from = svg.tf_mul(svg.tf_scale(1.0 / k, 1.0 / k), svg.tf_translate(-w.to_f64() / 2.0, -h.to_f64() / 2.0))
+        pen.tf = svg.tf_mul(svg.tf_mul(svg.tf_mul(to, transform_of(root, "transform")), from), pen.tf)
+    }
     let bare = root.clone()
     bare.remove_attr("transform")
     draw(bare, pen, scene, mut out, mut desk, 0)?
