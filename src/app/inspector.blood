@@ -74,7 +74,7 @@ fn State.one(s: State, mut v: ui.View<Msg>, p: Palette, d: Detail) {
     let w = s.pane_w()
     s.stage(mut v, p, d)
     let picked: u64 = match s.preview_bg { .Light => 0, .Dark => 1, .Checker => 2 }
-    segments(mut v, p, "backgrounds", ["Light", "Dark", "Checker"], picked, w) { i =>
+    segments(mut v, p, "backgrounds", "Preview Background", ["Light", "Dark", "Checker"], picked, w) { i =>
         Msg.SetPreview(if i == 0 { .Light } else if i == 1 { .Dark } else { .Checker })
     }
     s.field(mut v, p, "name", "Name", "", .Name, s.name_edit, .Fill, .None)

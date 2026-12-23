@@ -105,7 +105,7 @@ pub fn State.filter_popover(s: State, mut v: ui.View<Msg>, p: Palette) {
                     words(mut v, "title", "Size", SMALL, true, p.muted)
                     let picked: u64 = 0
                     for i in 0..viyal.core.SIZE_RANGES.len() { if viyal.core.SIZE_RANGES[i] == f.size { picked = i } }
-                    segments(mut v, p, "ranges", ["Any", "Small", "Medium", "Large"], picked, POPOVER_W - 34.0) { i => Msg.SetSize(viyal.core.SIZE_RANGES[i]) }
+                    segments(mut v, p, "ranges", "Size", ["Any", "Small", "Medium", "Large"], picked, POPOVER_W - 34.0) { i => Msg.SetSize(viyal.core.SIZE_RANGES[i]) }
                 }
                 if !s.tags.is_empty() {
                     v.col("tags", ui.Box { gap: 8.0 }) { mut v =>

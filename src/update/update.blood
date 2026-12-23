@@ -39,7 +39,7 @@ pub fn updates_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?
 
 /// Runs a system tool; its output when it succeeded, or what it complained about.
 fn run(argv: [str]) -> str needs { std.sys.Process } fails { Refused } {
-    match (try std.sys.Process.run_status(std.sys.argv_command(argv.to_vec()))) {
+    match (try std.sys.Process.run_status(viyal.core.tool(argv.to_vec()))) {
         .Ok(out) => {
             if out.status != std.sys.Exit.Code(0) { fail Refused { why: "${argv[0]}: ${out.stderr.trim()}" } }
             out.stdout.trim().clone()
@@ -86,7 +86,7 @@ fn prepare(app: str, current: str, dir: str) -> News needs { viyal.iconify.Web, 
 }
 
 fn pick(m: Manifest) -> Option<Target> {
-    for t in m.targets { if t.key == TARGETS[0] { return .Some(t.clone()) } }
+    for t in m.targets { if t.key == TARGET { return .Some(t.clone()) } }
     .None
 }
 

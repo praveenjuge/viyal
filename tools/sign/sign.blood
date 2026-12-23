@@ -41,11 +41,9 @@ fn manifest(args: [str], secret: str) needs { std.sys.Fs, std.sys.Stdio } fails 
     }
     let m = viyal.update.Manifest { sequence, version: args[0].clone(), targets: [] }
     let sha256 = std.enc.hex_str(std.crypto.sha256(zip))
-    for name in viyal.update.TARGETS {
-        let t = viyal.update.Target { key: name.clone(), url: args[3].clone(), size: zip.len(), sha256: sha256.clone(), signature: "" }
-        t.signature = viyal.update.sign(m, t, seed)
-        m.targets.push(t)
-    }
+    let t = viyal.update.Target { key: viyal.update.TARGET.clone(), url: args[3].clone(), size: zip.len(), sha256, signature: "" }
+    t.signature = viyal.update.sign(m, t, seed)
+    m.targets.push(t)
     if (try std.sys.Fs.write_atomic(args[4], viyal.update.to_json(m))) is .Err(e) { fail Stop { why: "$e" } }
     say("Signed ${args[4]} for Viyal ${args[0]}\n")
 }

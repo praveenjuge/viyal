@@ -22,7 +22,7 @@ fn curl(url: str, more: [str], max_bytes: u64, seconds: u64) -> std.sys.Output n
     if url.starts_with("https://") { argv.append_move(["--proto-redir", "=https"]) }
     argv.append_move(more.to_vec())
     argv.append_move(["--", url.clone()])
-    match (try std.sys.Process.run_status(std.sys.argv_command(argv))) {
+    match (try std.sys.Process.run_status(viyal.core.tool(argv))) {
         .Ok(out) => {
             if out.status != std.sys.Exit.Code(0) { fail .Http(out.stderr.trim().clone()) }
             out.clone()

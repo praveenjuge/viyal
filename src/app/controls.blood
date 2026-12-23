@@ -97,8 +97,8 @@ pub fn State.checkbox(s: State, mut v: ui.View<Msg>, p: Palette, key: str, label
     }
 }
 
-/// A row of choices with one picked. `msgs` holds what picking each sends.
-pub fn segments(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], picked: u64, w: f32, send: |u64| -> Msg) {
+/// A row of choices with one picked. VoiceOver reads `about` after each choice.
+pub fn segments(mut v: ui.View<Msg>, p: Palette, key: str, about: str, labels: [str], picked: u64, w: f32, send: |u64| -> Msg) {
     let st = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(p.line), pad: ui.Insets.all(1.0) })
     let each = (w - 2.0) / labels.len.to_f32()
     v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: CONTROL_H } }) { mut v =>
@@ -111,7 +111,7 @@ pub fn segments(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], picked
                 pressed_bg: .Some(p.control_press), transition: .Snap
             })
             v.button_box(labels[i], labels[i], .Fixed { pt: each }, .Fill, b, send(i))
-            if on { v.describe(ui.SELECTED, "") }
+            v.describe(if on { ui.SELECTED } else { 0u8 }, about)
         }
     }
 }

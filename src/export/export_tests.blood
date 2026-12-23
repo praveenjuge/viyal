@@ -33,7 +33,7 @@ test "jsx compiles under tsc" {
         }
         std.sys.Fs.make_dir_all("$tool/out")?
         std.sys.Fs.write_atomic("$tool/out/icons.tsx", "${to_jsx(ARROW, "arrow right")}${to_jsx(BRAND, "brand")}")?
-        let out = std.sys.Process.run_status(std.sys.argv_command(["$tool/node_modules/.bin/tsc", "-p", tool]))?
+        let out = std.sys.Process.run_status(viyal.core.tool(["$tool/node_modules/.bin/tsc", "-p", tool]))?
         assert out.stdout == ""
         assert out.status == std.sys.Exit.Code(0)
     }

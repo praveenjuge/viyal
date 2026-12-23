@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Viyal.app, for Apple silicon and Intel in one binary, and zips it.
+# Builds Viyal.app for Apple silicon, and zips it.
 #
 #   scripts/bundle.sh [BUILD_NUMBER]
 #
@@ -13,15 +13,12 @@ BUILD="${1:-1}"
 VERSION="$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' src/app/state.blood)"
 MIN_MACOS="15.0"
 APP="dist/Viyal.app"
-ZIP="dist/Viyal-$VERSION-universal.app.zip"
+ZIP="dist/Viyal-$VERSION-arm64.app.zip"
 
 export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
-rm -rf "$APP" "$ZIP" dist/build
-mkdir -p dist/build "$APP/Contents/MacOS" "$APP/Contents/Resources"
-for target in macos-arm64 macos-x64; do
-  blood build viyal.main --target "$target" --opt s -o "dist/build/viyal-$target"
-done
-lipo -create -output "$APP/Contents/MacOS/viyal" dist/build/viyal-macos-arm64 dist/build/viyal-macos-x64
+rm -rf "$APP" "$ZIP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+blood build viyal.main --target macos-arm64 --opt s -o "$APP/Contents/MacOS/viyal"
 strip -x "$APP/Contents/MacOS/viyal"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat >"$APP/Contents/Info.plist" <<PLIST
@@ -65,9 +62,8 @@ if [ -n "${APPLE_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_NOTARY_KEY:-}" ]; then
   rm "$ZIP"
   ditto -c -k --keepParent "$APP" "$ZIP"
 fi
-rm -rf dist/build
 
 bytes() { find "$1" -type f -exec stat -f %z {} + | awk '{ n += $1 } END { print n }'; }
 echo "Viyal.app   $(bytes "$APP") bytes"
-echo "executable  $(stat -f %z "$APP/Contents/MacOS/viyal") bytes ($(lipo -detailed_info "$APP/Contents/MacOS/viyal" | awk '/architecture/ { a = $2 } / size/ { printf "%s%s %s", s, a, $2; s = ", " }'))"
+echo "executable  $(stat -f %z "$APP/Contents/MacOS/viyal") bytes"
 echo "zip         $(stat -f %z "$ZIP") bytes"

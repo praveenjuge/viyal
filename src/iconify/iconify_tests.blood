@@ -67,3 +67,15 @@ test "encoding" {
     assert encode("a b/c") == "a%20b%2Fc"
     assert encode("mdi-light") == "mdi-light"
 }
+
+/// Talks to the real Iconify, so it only runs when asked: `VIYAL_LIVE_TESTS=1 blood test 'lucide from the live server'`.
+test "lucide from the live server" {
+    provide { Web.Curl, std.sys.Host } {
+        if std.sys.Env.var("VIYAL_LIVE_TESTS") is .None { return }
+        let client = Client {}
+        let found = false
+        for c in client.collections()? { if c.prefix == "lucide" { found = true } }
+        assert found
+        assert client.fetch_set("lucide") { _, _ => () }?.icons.len() > 1000
+    }
+}

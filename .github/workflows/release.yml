@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to build, sign, notarize and publish a universal macOS release.
+# Push a tag like v0.1.0 to build, sign, notarize and publish a macOS release for Apple silicon.
 # praveenjuge/homebrew-tap picks up each release on its own within the hour.
 #
 # Secrets (signing steps are skipped when they're missing, so unsigned test builds still work):
@@ -82,7 +82,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dmgenv"
           "$RUNNER_TEMP/dmgenv/bin/pip" install --quiet dmgbuild==2.0.0
-          DMG="dist/Viyal-${{ steps.v.outputs.version }}-universal.dmg"
+          DMG="dist/Viyal-${{ steps.v.outputs.version }}-arm64.dmg"
           "$RUNNER_TEMP/dmgenv/bin/dmgbuild" -s packaging/dmg/settings.py \
             -D app=dist/Viyal.app "Viyal" "$DMG"
           if [ "${{ steps.cert.outputs.signed }}" = "true" ]; then

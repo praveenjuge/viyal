@@ -315,3 +315,10 @@ fn Library.original_svg_text(lib: Library, icon: Icon) -> Option<str> needs { st
     if icon.kind != .Svg { return .None }
     .Some(read_text(lib.original_path(icon))?)
 }
+
+test "tools give back what they print" {
+    provide { std.sys.Host } {
+        let out = std.sys.Process.run_status(tool(["/bin/echo", "hello"]))?
+        assert out.status == std.sys.Exit.Code(0) && out.stdout == "hello\n"
+    }
+}

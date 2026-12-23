@@ -19,7 +19,7 @@ brew trust praveenjuge/tap
 brew install --cask praveenjuge/tap/viyal
 ```
 
-Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). Needs macOS 15 or later.
+Or grab the DMG from [Releases](https://github.com/praveenjuge/viyal/releases). Needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Build
 

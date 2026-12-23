@@ -5,8 +5,8 @@ namespace viyal.update
 pub const APP: str = "viyal"
 pub const ARTIFACT: str = "desktop"
 pub const CHANNEL: str = "stable"
-/// The build for this Mac. Both entries of the feed name the same universal app.
-pub const TARGETS: [str; 2] = ["darwin-aarch64", "darwin-x86_64"]
+/// The one build there is: Apple silicon.
+pub const TARGET: str = "darwin-aarch64"
 
 /// One download in the feed.
 @derive(Eq)
